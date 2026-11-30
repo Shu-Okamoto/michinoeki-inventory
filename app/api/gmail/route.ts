@@ -37,7 +37,7 @@ async function parseWithClaude(emailBody: string, products: string[]): Promise<A
   const anthropic = new Anthropic({ apiKey })
   const productList = products.length > 0 ? products.join('、') : '（商品マスタ未登録）'
   const msg = await anthropic.messages.create({
-    model: 'claude-sonnet-4-20250514',
+    model: 'claude-sonnet-5',
     max_tokens: 1000,
     messages: [{ role: 'user', content: `以下のメール本文から販売された商品と数量を抽出してください。\n【商品マスタ】${productList}\n【メール本文】\n${emailBody}\nJSON配列のみ返答: [{"product":"商品名","qty":数量},...]` }]
   })
