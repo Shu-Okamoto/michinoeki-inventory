@@ -64,9 +64,13 @@ async function migrateLegacy(legacyUserId?: string | null) {
 
 // passwordHash を除いた安全な組合員一覧。住所・振込先は組合（admin/パートナー）以外には返さない。
 function sanitizeProducers(list: any[], role: string): any[] {
-  return (list || []).map(({ passwordHash, address, bankName, bankBranch, bankAccountType, bankAccountNumber, bankAccountHolder, ...rest }: any) => {
+  return (list || []).map(({ passwordHash, address, bankName, bankBranch, bankAccountType, bankAccountNumber, bankAccountHolder, consignmentRate, ...rest }: any) => {
     const base = { ...rest, hasLogin: !!rest.loginId }
-    return hasOperationalAccess(role) ? { ...base, address, bankName, bankBranch, bankAccountType, bankAccountNumber, bankAccountHolder } : base
+    // 住所・振込先・委託掛け率は取引条件なので組合（admin/パートナー）以外には返さない。
+    // 本人の掛け率は me.self で本人にだけ返している。
+    return hasOperationalAccess(role)
+      ? { ...base, address, bankName, bankBranch, bankAccountType, bankAccountNumber, bankAccountHolder, consignmentRate }
+      : base
   })
 }
 
@@ -222,6 +226,9 @@ export async function POST(req: NextRequest) {
       const rec: any = {
         id: uid(), name: payload.name, role: payload.role || '生産者', company: payload.company || '', email: payload.email || '', phone: payload.phone || '', note: payload.note || '', loginId: payload.loginId || '',
         address: payload.address || '', bankName: payload.bankName || '', bankBranch: payload.bankBranch || '', bankAccountType: payload.bankAccountType || '', bankAccountNumber: payload.bankAccountNumber || '', bankAccountHolder: payload.bankAccountHolder || '',
+      }
+      if (payload.consignmentRate != null && payload.consignmentRate !== '') {
+        rec.consignmentRate = Number(payload.consignmentRate)
       }
       if (payload.password) rec.passwordHash = hashPassword(payload.password)
       list.push(rec)

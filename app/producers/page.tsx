@@ -2,9 +2,9 @@
 import AppShell from '@/components/AppShell'
 import { useEffect, useState } from 'react'
 
-interface Producer { id: string; name: string; role: string; disabled?: boolean; company: string; email: string; phone: string; note: string; loginId?: string; hasLogin?: boolean; address?: string; bankName?: string; bankBranch?: string; bankAccountType?: string; bankAccountNumber?: string; bankAccountHolder?: string }
+interface Producer { id: string; name: string; role: string; disabled?: boolean; company: string; email: string; phone: string; note: string; loginId?: string; hasLogin?: boolean; address?: string; bankName?: string; bankBranch?: string; bankAccountType?: string; bankAccountNumber?: string; bankAccountHolder?: string; consignmentRate?: number }
 const ROLES = ['生産者', '販売者', '組合パートナー']
-const emptyForm = { name: '', role: '生産者', company: '', email: '', phone: '', note: '', loginId: '', password: '', address: '', bankName: '', bankBranch: '', bankAccountType: '普通', bankAccountNumber: '', bankAccountHolder: '' }
+const emptyForm = { name: '', role: '生産者', company: '', email: '', phone: '', note: '', loginId: '', password: '', address: '', bankName: '', bankBranch: '', bankAccountType: '普通', bankAccountNumber: '', bankAccountHolder: '', consignmentRate: '' }
 
 export default function ProducersPage() {
   const [list, setList] = useState<Producer[]>([])
@@ -25,11 +25,13 @@ export default function ProducersPage() {
 
   async function save() {
     if (!form.name) { showToast('⚠️ 氏名・名称を入力してください'); return }
+    const payload: any = { ...form }
+    payload.consignmentRate = form.consignmentRate === '' ? null : Number(form.consignmentRate)
     if (editing) {
-      await api('update_producer', { id: editing, ...form })
+      await api('update_producer', { id: editing, ...payload })
       showToast('✅ 更新しました')
     } else {
-      await api('add_producer', form)
+      await api('add_producer', payload)
       showToast('✅ ユーザーを登録しました')
     }
     setForm({ ...emptyForm }); setEditing(null)
@@ -39,6 +41,7 @@ export default function ProducersPage() {
     setEditing(p.id); setForm({
       name: p.name, role: p.role || '生産者', company: p.company || '', email: p.email, phone: p.phone, note: p.note, loginId: p.loginId || '', password: '',
       address: p.address || '', bankName: p.bankName || '', bankBranch: p.bankBranch || '', bankAccountType: p.bankAccountType || '普通', bankAccountNumber: p.bankAccountNumber || '', bankAccountHolder: p.bankAccountHolder || '',
+      consignmentRate: p.consignmentRate != null ? String(p.consignmentRate) : '',
     })
   }
 
@@ -87,6 +90,23 @@ export default function ProducersPage() {
             <div><label style={s.label}>備考</label><input style={s.input} value={form.note} onChange={e => setForm({ ...form, note: e.target.value })} placeholder="生産品目など" /></div>
           </div>
           <div style={{ borderTop: '1px solid var(--border)', margin: '4px 0 16px', paddingTop: 16 }}>
+            <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--muted)', marginBottom: 10 }}>🤝 産直委託の条件</div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(200px,1fr))', gap: 12 }}>
+              <div>
+                <label style={s.label}>委託掛け率</label>
+                <input style={s.input} type="number" min="0.01" max="1" step="0.01"
+                  value={form.consignmentRate}
+                  onChange={e => setForm({ ...form, consignmentRate: e.target.value })}
+                  placeholder="例: 0.7（未設定は満額）" />
+              </div>
+            </div>
+            <p style={{ fontSize: 11, color: 'var(--muted)', marginTop: 8, lineHeight: 1.8 }}>
+              産直委託で、売価のうちこの生産者が受け取る割合です。例：掛け率 0.7 の生産者の商品が売価460円で売れた場合、
+              振込額は 322円（460×0.7）になります。残りから組合手数料を引いた額が道の駅の取り分です。<br />
+              未設定の場合は満額（掛け率1）として扱います。買取（卸売）には適用されません。
+            </p>
+          </div>
+          <div style={{ borderTop: '1px solid var(--border)', margin: '4px 0 16px', paddingTop: 16 }}>
             <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--muted)', marginBottom: 10 }}>🏦 住所・振込先情報（請求書発行・支払管理用）</div>
             <div style={{ marginBottom: 12 }}><label style={s.label}>住所</label><input style={s.input} value={form.address} onChange={e => setForm({ ...form, address: e.target.value })} placeholder="例: 山口県岩国市〇〇1-2-3" /></div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(160px,1fr))', gap: 12 }}>
@@ -126,7 +146,7 @@ export default function ProducersPage() {
       <div style={{ border: '1px solid var(--border)', borderRadius: 12, overflow: 'auto' }}>
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
           <thead><tr style={{ background: 'var(--surface2)' }}>
-            {['氏名・名称', '状態', '区分', '所属・販売先', 'ログイン', '振込先', 'メール', '電話', ''].map(h => <th key={h} style={s.th}>{h}</th>)}
+            {['氏名・名称', '状態', '区分', '所属・販売先', '委託掛け率', 'ログイン', '振込先', 'メール', '電話', ''].map(h => <th key={h} style={s.th}>{h}</th>)}
           </tr></thead>
           <tbody>
             {filtered.map(p => {
@@ -143,6 +163,9 @@ export default function ProducersPage() {
                 </td>
                 <td style={s.td}><span style={{ background: 'var(--surface2)', color: rc, border: `1px solid ${rc}`, padding: '2px 8px', borderRadius: 4, fontSize: 11 }}>{role}</span></td>
                 <td style={{ ...s.td, color: 'var(--muted)' }}>{p.company || '—'}</td>
+                <td style={s.td}>{p.consignmentRate != null
+                  ? <span style={{ color: 'var(--accent)', fontWeight: 700 }}>{p.consignmentRate}</span>
+                  : <span style={{ color: 'var(--muted)' }}>満額</span>}</td>
                 <td style={s.td}>{p.hasLogin
                   ? <span style={{ color: 'var(--accent)' }}>✓ {p.loginId}</span>
                   : <span style={{ color: 'var(--muted)' }}>未設定</span>}</td>
@@ -160,7 +183,7 @@ export default function ProducersPage() {
                 </td>
               </tr>
             )})}
-            {filtered.length === 0 && <tr><td colSpan={9} style={{ ...s.td, textAlign: 'center', color: 'var(--muted)', padding: 32 }}>該当するユーザーがいません</td></tr>}
+            {filtered.length === 0 && <tr><td colSpan={10} style={{ ...s.td, textAlign: 'center', color: 'var(--muted)', padding: 32 }}>該当するユーザーがいません</td></tr>}
           </tbody>
         </table>
       </div>

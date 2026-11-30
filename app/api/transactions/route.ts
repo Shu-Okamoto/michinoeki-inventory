@@ -8,7 +8,8 @@ import {
   retrieveTransaction, souzaiTransaction, discountSaleTransaction, discardTransaction,
   distributeTransaction,
   cancelTransaction, reopenTransaction, patchTransaction, deleteTransaction, getTransaction,
-  listTransactions, generateInvoices, listInvoices, setInvoiceTransferred, updateInvoice, cancelInvoice, TxStatus,
+  listTransactions, generateInvoices, listInvoices, setInvoiceTransferred, updateInvoice, cancelInvoice,
+  applyConsignmentRates, TxStatus,
 } from '@/lib/transactions'
 
 // コールドスタート時のDB起動待ちで504にならないよう関数の上限時間を延長
@@ -44,15 +45,21 @@ function redactByRole(t: any, role: string, myName = '') {
 }
 
 async function defaults(product: string, producer?: string) {
-  const products: any[] = await kvGet(ORG, 'products') || []
-  const settings: any = await kvGet(ORG, 'settings') || {}
+  const [products, settings, producers] = await Promise.all([
+    kvGet(ORG, 'products') as Promise<any[]>,
+    kvGet(ORG, 'settings') as Promise<any>,
+    kvGet(ORG, 'producers') as Promise<any[]>,
+  ]) as [any[], any, any[]]
   // 生産者＋商品名で優先解決（同名商品が複数生産者にある場合に対応）。なければ商品名一致。
-  const p = (producer && products.find((x: any) => x.name === product && (x.producer || '') === producer))
-    || products.find((x: any) => x.name === product)
+  const p = (producer && (products || []).find((x: any) => x.name === product && (x.producer || '') === producer))
+    || (products || []).find((x: any) => x.name === product)
   const unitPrice = Number(p?.unitPrice) || 0
   const unit = p?.unit || ''
-  const commissionRate = settings.commissionRate != null ? Number(settings.commissionRate) : 8
-  return { unitPrice, unit, commissionRate }
+  const commissionRate = settings?.commissionRate != null ? Number(settings.commissionRate) : 8
+  // 産直委託の掛け率は生産者マスタから。未設定なら満額（1）
+  const pm = producer ? (producers || []).find((x: any) => x.name === producer) : undefined
+  const consignmentRate = pm?.consignmentRate != null ? Number(pm.consignmentRate) : undefined
+  return { unitPrice, unit, commissionRate, consignmentRate }
 }
 
 export async function GET(req: NextRequest) {
@@ -117,6 +124,7 @@ export async function POST(req: NextRequest) {
         unit: payload.unit != null ? payload.unit : d.unit,
         unitPrice: payload.unitPrice != null ? Number(payload.unitPrice) : d.unitPrice,
         commissionRate: payload.commissionRate != null ? Number(payload.commissionRate) : d.commissionRate,
+        consignmentRate: payload.consignmentRate != null ? Number(payload.consignmentRate) : d.consignmentRate,
       })
       return NextResponse.json({ ok: true, id })
     }
@@ -165,6 +173,7 @@ export async function POST(req: NextRequest) {
         deliveryQty: Number(payload.deliveryQty) || 0,
         unitPrice: payload.unitPrice != null ? Number(payload.unitPrice) : undefined,
         commissionRate: payload.commissionRate != null ? Number(payload.commissionRate) : undefined,
+        consignmentRate: payload.consignmentRate != null ? Number(payload.consignmentRate) : undefined,
         location: payload.location,
       })
       return NextResponse.json({ ok: true })
@@ -190,26 +199,26 @@ export async function POST(req: NextRequest) {
     case 'retrieve': {
       // 引取依頼の数量確定（販売者が確定／生産者・組合も可）。産直のみ
       if (role !== '販売者' && role !== '生産者' && !hasOperationalAccess(role)) return deny()
-      await retrieveTransaction(ORG, payload.id, Number(payload.retrievedQty) || 0)
-      return NextResponse.json({ ok: true })
+      const r = await retrieveTransaction(ORG, payload.id, Number(payload.retrievedQty) || 0)
+      return NextResponse.json({ ok: true, ...r })
     }
     case 'souzai': {
       // 惣菜利用（3割価格で買取）。産直のみ
       if (role !== '販売者' && !hasOperationalAccess(role)) return deny()
-      await souzaiTransaction(ORG, payload.id, Number(payload.souzaiQty) || 0)
-      return NextResponse.json({ ok: true })
+      const r = await souzaiTransaction(ORG, payload.id, Number(payload.souzaiQty) || 0)
+      return NextResponse.json({ ok: true, ...r })
     }
     case 'discount_sale': {
       // 割引販売（半額〜定価）。産直のみ
       if (role !== '販売者' && !hasOperationalAccess(role)) return deny()
-      await discountSaleTransaction(ORG, payload.id, Number(payload.discountQty) || 0, Number(payload.discountUnitPrice) || 0)
-      return NextResponse.json({ ok: true })
+      const r = await discountSaleTransaction(ORG, payload.id, Number(payload.discountQty) || 0, Number(payload.discountUnitPrice) || 0)
+      return NextResponse.json({ ok: true, ...r })
     }
     case 'discard': {
       // 廃棄（無償・棚残から減算）。産直のみ
       if (role !== '販売者' && !hasOperationalAccess(role)) return deny()
-      await discardTransaction(ORG, payload.id, Number(payload.discardQty) || 0)
-      return NextResponse.json({ ok: true })
+      const r = await discardTransaction(ORG, payload.id, Number(payload.discardQty) || 0)
+      return NextResponse.json({ ok: true, ...r })
     }
     case 'producer_confirm': {
       // 生産者が成立内容を確認 → 請求書作成の対象へ（組合パートナー / admin も代行可）
@@ -237,6 +246,17 @@ export async function POST(req: NextRequest) {
       if (!isAdminRole(role)) return deny()
       await deleteTransaction(ORG, payload.id)
       return NextResponse.json({ ok: true })
+    }
+    case 'apply_consignment_rates': {
+      // 生産者マスタの委託掛け率を未精算の産直取引へ反映（adminのみ）
+      if (!isAdminRole(role)) return deny()
+      const producers: any[] = await kvGet(ORG, 'producers') || []
+      const rates: Record<string, number> = {}
+      for (const p of producers) {
+        if (p?.name && Number(p.consignmentRate) > 0) rates[p.name] = Number(p.consignmentRate)
+      }
+      const r = await applyConsignmentRates(ORG, rates)
+      return NextResponse.json({ ok: true, ...r })
     }
     case 'generate_invoices': {
       // 月末締め（adminのみ）

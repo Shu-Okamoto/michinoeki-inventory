@@ -7,7 +7,7 @@ const yen = (n: number) => '¥' + (Number(n) || 0).toLocaleString()
 const thisMonth = () => new Date().toISOString().slice(0, 7)
 const ORG_NAME = '協同組合いわくにアグリパートナーズ'
 
-interface Grp { party: string; tx: any[]; subtotal: number; commission: number; total: number }
+interface Grp { party: string; tx: any[]; gross: number; subtotal: number; commission: number; total: number }
 
 function groupBy(tx: any[], key: 'producer' | 'seller'): Grp[] {
   const m = new Map<string, any[]>()
@@ -17,9 +17,11 @@ function groupBy(tx: any[], key: 'producer' | 'seller'): Grp[] {
     m.get(k)!.push(t)
   }
   return [...m.entries()].map(([party, list]) => {
-    const subtotal = list.reduce((a, t) => a + (t.amount || 0), 0)
+    // gross = 売価ベースの売上 / subtotal = 生産者の受取（売価×委託掛け率）
+    const gross = list.reduce((a, t) => a + (t.amount || 0), 0)
+    const subtotal = list.reduce((a, t) => a + (t.producerAmount != null ? t.producerAmount : (t.amount || 0)), 0)
     const commission = list.reduce((a, t) => a + (t.commission || 0), 0)
-    return { party, tx: list, subtotal, commission, total: subtotal + commission }
+    return { party, tx: list, gross, subtotal, commission, total: subtotal + commission }
   }).sort((a, b) => a.party.localeCompare(b.party, 'ja'))
 }
 
@@ -44,8 +46,24 @@ export default function SettlementPage() {
   useEffect(() => { load(period) }, [period, load])
   useEffect(() => { fetch('/api/inventory').then(r => r.json()).then(d => setProducers(d.producers || [])) }, [])
 
-  function showToast(m: string) { setToast(m); setTimeout(() => setToast(''), 3000) }
+  function showToast(m: string, ms = 3000) { setToast(m); setTimeout(() => setToast(''), ms) }
   const bankInfo = (party: string) => producers.find(p => p.name === party)
+
+  async function applyRates() {
+    if (!confirm('生産者マスタに登録されている委託掛け率を、未精算の産直取引へ反映します。\n精算済みの取引は変更しません。よろしいですか？')) return
+    const res = await fetch('/api/transactions', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'apply_consignment_rates', payload: {} }),
+    })
+    const j = await res.json().catch(() => ({}))
+    if (!res.ok) { showToast('⚠️ ' + (j.error || '反映に失敗しました')); return }
+    showToast(
+      `🔄 ${j.updated}件に掛け率を反映しました`
+      + (j.skipped?.length ? `（掛け率が未登録のため対象外: ${j.skipped.join('・')}）` : ''),
+      7000,
+    )
+    load(period)
+  }
 
   async function toggleTransferred(inv: any) {
     await fetch('/api/transactions', {
@@ -102,6 +120,9 @@ export default function SettlementPage() {
   // 産直の棚残（納品−実売−引取−惣菜−割引）＝翌月へ繰越される分
   const onShelf = (t: any) => Math.round(Math.max(0, (t.deliveryQty || 0) - (t.salesQty || 0) - (t.retrievedQty || 0) - (t.souzaiQty || 0) - (t.discountQty || 0) - (t.discardQty || 0)) * 10) / 10
   const carryovers = pending.filter(t => t.type !== '卸売' && t.status !== 'completed' && onShelf(t) > 0)
+  // 委託掛け率が未設定の産直取引。満額支払いになるため締める前に知らせる
+  const noRate = pending.filter(t => t.type !== '卸売' && !(Number(t.consignmentRate) > 0 && Number(t.consignmentRate) < 1))
+  const noRateProducers = Array.from(new Set(noRate.map(t => t.producer || '（未割当）')))
   const carryQty = carryovers.reduce((a, t) => a + onShelf(t), 0)
 
   async function confirmSettlement() {
@@ -168,16 +189,19 @@ export default function SettlementPage() {
         const rate = Number(t.commissionRate) || 0
         if ((t.gradeAQty || 0) > 0) {
           const amt = (t.gradeAQty || 0) * (t.gradeAPrice || 0)
-          rows.push(`<tr><td>${esc(t.date)}</td><td>${esc(t.product)}（A品）</td><td>${esc(tl)}</td><td class="r">${t.gradeAQty}${u}</td><td class="r">${yen(t.gradeAPrice)}</td><td class="r">${yen(amt)}</td>${commCell(Math.floor(amt * rate / 100))}</tr>`)
+          rows.push(`<tr><td>${esc(t.date)}</td><td>${esc(t.product)}（A品）</td><td>${esc(tl)}</td><td class="r">${t.gradeAQty}${u}</td><td class="r">${yen(t.gradeAPrice)}</td><td class="r">${yen(amt)}</td><td class="r">—</td><td class="r">${yen(amt)}</td>${commCell(Math.floor(amt * rate / 100))}</tr>`)
         }
         if ((t.gradeBQty || 0) > 0) {
           const amt = (t.gradeBQty || 0) * (t.gradeBPrice || 0)
-          rows.push(`<tr><td>${esc(t.date)}</td><td>${esc(t.product)}（B品）</td><td>${esc(tl)}</td><td class="r">${t.gradeBQty}${u}</td><td class="r">${yen(t.gradeBPrice)}</td><td class="r">${yen(amt)}</td>${commCell(Math.floor(amt * rate / 100))}</tr>`)
+          rows.push(`<tr><td>${esc(t.date)}</td><td>${esc(t.product)}（B品）</td><td>${esc(tl)}</td><td class="r">${t.gradeBQty}${u}</td><td class="r">${yen(t.gradeBPrice)}</td><td class="r">${yen(amt)}</td><td class="r">—</td><td class="r">${yen(amt)}</td>${commCell(Math.floor(amt * rate / 100))}</tr>`)
         }
         return rows
       }
       const bq = Math.round((t.type === '卸売' ? (t.deliveryQty || 0) : ((t.salesQty || 0) + (t.discountQty || 0) + (t.souzaiQty || 0))) * 10) / 10
-      return [`<tr><td>${esc(t.date)}</td><td>${esc(t.product)}</td><td>${esc(tl)}</td><td class="r">${bq}${u}</td><td class="r">${yen(t.unitPrice)}</td><td class="r">${yen(t.amount)}</td>${commCell(t.commission || 0)}</tr>`]
+      const cr = Number(t.consignmentRate) || 1
+      const rateCell = `<td class="r">${cr < 1 ? cr : '—'}</td>`
+      const pAmt = t.producerAmount != null ? t.producerAmount : (t.amount || 0)
+      return [`<tr><td>${esc(t.date)}</td><td>${esc(t.product)}</td><td>${esc(tl)}</td><td class="r">${bq}${u}</td><td class="r">${yen(t.unitPrice)}</td><td class="r">${yen(t.amount)}</td>${rateCell}<td class="r">${yen(pAmt)}</td>${commCell(t.commission || 0)}</tr>`]
     }).join('')
 
     // 苗字（姓名の間に空白があれば姓、なければ先頭2文字）にデジタル印を付与
@@ -208,11 +232,12 @@ export default function SettlementPage() {
         <div class="note">下記の通りご請求申し上げます。</div>
         <div class="due">お支払期日: <b>${esc(dueDate)}</b>（月末締め・翌月10日払い）</div>
         <table>
-          <thead><tr><th>日付</th><th>商品</th><th>種別</th><th class="r">数量</th><th class="r">単価</th><th class="r">金額</th>${kind === 'seller' ? '<th class="r">手数料</th>' : ''}</tr></thead>
+          <thead><tr><th>日付</th><th>商品</th><th>種別</th><th class="r">数量</th><th class="r">売価</th><th class="r">売上</th><th class="r">掛け率</th><th class="r">${kind === 'producer' ? 'お支払額' : '生産者分'}</th>${kind === 'seller' ? '<th class="r">手数料</th>' : ''}</tr></thead>
           <tbody>${rowsOf(g, kind)}</tbody>
         </table>
         <div class="totals">
-          <div>商品代金 計: <b>${yen(g.subtotal)}</b>　<span class="tax">（うち消費税 8%対象: ${yen(tax8)}）</span></div>
+          ${g.gross !== g.subtotal ? `<div class="tax">売上（売価ベース）計: ${yen(g.gross)}</div>` : ''}
+          <div>${kind === 'producer' ? '商品代金（掛け率適用後）計' : '生産者分 計'}: <b>${yen(g.subtotal)}</b>　<span class="tax">（うち消費税 8%対象: ${yen(tax8)}）</span></div>
           ${kind === 'seller' ? `<div>組合手数料 計: <b>${yen(g.commission)}</b>　<span class="tax">（うち消費税 10%対象: ${yen(tax10)}）</span></div>` : ''}
           <div class="grand">ご請求額（税込）: <b>${yen(total)}</b></div>
           <div class="tax">内消費税合計: ${yen(tax8 + tax10)}（軽減税率8%対象 ${yen(g.subtotal)} ／ 標準税率10%対象 ${kind === 'seller' ? yen(g.commission) : yen(0)}）</div>
@@ -271,16 +296,18 @@ export default function SettlementPage() {
       <table style={{ width: '100%', borderCollapse: 'collapse' }}>
         <thead><tr>
           <th style={s.th}>対象</th><th style={s.th}>件数</th>
-          <th style={{ ...s.th, textAlign: 'right' }}>販売金額</th>
+          <th style={{ ...s.th, textAlign: 'right' }}>売上（売価）</th>
+          <th style={{ ...s.th, textAlign: 'right' }}>生産者分</th>
           {showCommission && <th style={{ ...s.th, textAlign: 'right' }}>手数料</th>}
           <th style={{ ...s.th, textAlign: 'right' }}>{totalKind === 'producer' ? '支払額' : '請求額'}</th>
         </tr></thead>
         <tbody>
-          {groups.length === 0 && <tr><td colSpan={showCommission ? 5 : 4} style={{ ...s.td, textAlign: 'center', color: 'var(--muted)', padding: 28 }}>対象なし</td></tr>}
+          {groups.length === 0 && <tr><td colSpan={showCommission ? 6 : 5} style={{ ...s.td, textAlign: 'center', color: 'var(--muted)', padding: 28 }}>対象なし</td></tr>}
           {groups.map(g => (
             <tr key={g.party}>
               <td style={s.td}>{g.party}</td>
               <td style={s.td}>{g.tx.length}</td>
+              <td style={{ ...s.tdr, color: 'var(--muted)' }}>{yen(g.gross)}</td>
               <td style={s.tdr}>{yen(g.subtotal)}</td>
               {showCommission && <td style={s.tdr}>{yen(g.commission)}</td>}
               <td style={{ ...s.tdr, fontWeight: 700, color: totalKind === 'producer' ? 'var(--accent)' : 'var(--accent2)' }}>{yen(totalKind === 'producer' ? g.subtotal : g.total)}</td>
@@ -319,6 +346,19 @@ export default function SettlementPage() {
           <div style={{ fontSize: 13 }}>
             ⏳ <b>{awaitingConfirm.length}件</b> が成立済みですが<b>生産者の確認待ち</b>のため請求対象に入っていません（お知らせ欄で確認されると対象になります）。組合が代行確認する場合は取引画面から確認してください。
           </div>
+        </div>
+      )}
+
+      {/* 委託掛け率の未設定 */}
+      {noRate.length > 0 && (
+        <div style={{ ...s.box, borderColor: 'var(--warn)', background: '#FCF6E8' }}>
+          <div style={{ fontSize: 13, lineHeight: 1.8 }}>
+            ⚠️ <b>{noRate.length}件</b>の産直委託に<b>掛け率が設定されていません</b>（{noRateProducers.join('・')}）。
+            このまま締めると<b>売価の全額</b>が生産者への支払いになり、道の駅の取り分がマイナスになります。<br />
+            <a href="/producers" style={{ color: 'var(--accent)', fontWeight: 700 }}>ユーザーマスタ</a>で生産者の委託掛け率を登録したうえで、
+            下のボタンで進行中の取引へ反映してください。
+          </div>
+          <button style={{ ...s.btn, marginTop: 12 }} onClick={applyRates}>🔄 生産者マスタの掛け率を反映する</button>
         </div>
       )}
 

@@ -40,6 +40,7 @@ export interface Transaction {
   lastSalesDate?: string     // 直近に売上登録した日（YYYY-MM-DD）
   unitPrice: number
   commissionRate: number
+  consignmentRate?: number   // 産直委託の掛け率（生産者マスタからスナップショット。未設定は1=満額）
   invoiceId?: string
   settledQty?: number      // 精算時に請求した数量（部分決算のスナップショット）
   carryFromId?: string     // 翌月繰越の元取引ID
@@ -76,7 +77,7 @@ export const DISCOUNT_FLOOR = 0.5 // 割引販売の下限（半額まで）
 // 請求基準数量・金額の算出（お金のルールの単一の真実）
 //  産直: 実売(定価) ＋ 割引販売 ＋ 惣菜利用(3割) の合算で請求。引取は無償（請求対象外）。
 //  卸売: 納品数 × 単価。
-export function calcMoney(t: Pick<Transaction, 'type' | 'deliveryQty' | 'salesQty' | 'souzaiQty' | 'discountQty' | 'discountUnitPrice' | 'gradeAQty' | 'gradeAPrice' | 'gradeBQty' | 'gradeBPrice' | 'unitPrice' | 'commissionRate'>) {
+export function calcMoney(t: Pick<Transaction, 'type' | 'deliveryQty' | 'salesQty' | 'souzaiQty' | 'discountQty' | 'discountUnitPrice' | 'gradeAQty' | 'gradeAPrice' | 'gradeBQty' | 'gradeBPrice' | 'unitPrice' | 'commissionRate' | 'consignmentRate'>) {
   const up = Number(t.unitPrice) || 0
   const rate = Number(t.commissionRate) || 0
   let billingQty: number, retailAmount: number, discountAmount: number, souzaiAmount: number
@@ -104,20 +105,32 @@ export function calcMoney(t: Pick<Transaction, 'type' | 'deliveryQty' | 'salesQt
   }
   const amount = retailAmount + discountAmount + souzaiAmount
   const commission = Math.floor(amount * rate / 100)
+  // 産直委託は売価に掛け率を掛けた額が生産者の受取。買取は買い取り額そのもの。
+  // 掛け率が未設定（旧データ・未登録）の場合は 1 として満額扱いにする。
+  const cRate = t.type === '卸売' ? 1 : normConsignmentRate(t.consignmentRate)
+  const producerAmount = cRate === 1 ? amount : Math.floor(amount * cRate)
   return {
     billingQty,
     retailAmount,
     discountAmount,
     souzaiAmount,
-    amount,
-    commission,
-    producerAmount: amount,          // 生産者請求（組合宛て）= 満額
-    sellerAmount: amount + commission, // 販売者請求（販売者宛て）= 満額＋手数料
+    amount,                            // 売価ベースの売上金額
+    commission,                        // 組合手数料（売価×手数料率）
+    consignmentRate: cRate,
+    producerAmount,                    // 生産者の受取（産直=売価×掛け率 / 買取=買取額）
+    sellerAmount: producerAmount + commission, // 販売者が組合へ支払う額
   }
 }
 
+// 委託掛け率の正規化。0より大きく1以下。未設定・不正値は1（満額）として扱う。
+export function normConsignmentRate(v: any): number {
+  const n = Number(v)
+  if (!Number.isFinite(n) || n <= 0) return 1
+  return Math.min(1, Math.round(n * 1000) / 1000)
+}
+
 // スキーマのバージョン。DDLを変更したら +1 する。
-const SCHEMA_VERSION = 2
+const SCHEMA_VERSION = 3
 
 let initPromise: Promise<void> | null = null
 function initTxTables(): Promise<void> {
@@ -184,6 +197,9 @@ function initTxTables(): Promise<void> {
           ALTER TABLE iwkagri_transactions ADD COLUMN IF NOT EXISTS producer_confirmed_at TEXT;
           ALTER TABLE iwkagri_transactions ADD COLUMN IF NOT EXISTS unit TEXT;
           ALTER TABLE iwkagri_transactions ADD COLUMN IF NOT EXISTS last_sales_date TEXT;
+          -- 産直委託の掛け率。取引ごとにスナップショットし、後から生産者マスタを
+          -- 変更しても精算済みの金額が変わらないようにする（未設定は1＝満額）
+          ALTER TABLE iwkagri_transactions ADD COLUMN IF NOT EXISTS consignment_rate NUMERIC;
 
           -- 数量カラムは小数(kg等)を扱うため NUMERIC。まだ INTEGER のものだけ変換する
           -- （変換は全行書き換えを伴うので、既に NUMERIC なら実行しない）
@@ -266,6 +282,7 @@ function rowToTx(r: any): Transaction {
     lastSalesDate: r.last_sales_date || undefined,
     unitPrice: Number(r.unit_price) || 0,
     commissionRate: Number(r.commission_rate) || 0,
+    consignmentRate: r.consignment_rate == null ? undefined : Number(r.consignment_rate),
     invoiceId: r.invoice_id ?? undefined,
     settledQty: r.settled_qty != null ? Number(r.settled_qty) : undefined,
     carryFromId: r.carry_from_id ?? undefined,
@@ -287,6 +304,7 @@ export interface CreateTxInput {
   unit?: string
   unitPrice?: number
   commissionRate?: number
+  consignmentRate?: number   // 産直委託の掛け率（生産者マスタから渡す）
 }
 
 export async function createTransaction(org: string, input: CreateTxInput): Promise<string> {
@@ -296,11 +314,12 @@ export async function createTransaction(org: string, input: CreateTxInput): Prom
     const sql = getSql()
     await sql`
       INSERT INTO iwkagri_transactions
-        (id, org, type, status, date, producer, seller, location, product, ship_qty, unit, unit_price, commission_rate)
+        (id, org, type, status, date, producer, seller, location, product, ship_qty, unit, unit_price, commission_rate, consignment_rate)
       VALUES
         (${id}, ${org}, ${input.type || '産直'}, 'shipped', ${input.date || ''}, ${input.producer || ''},
          ${input.seller || ''}, ${input.location || ''}, ${input.product || ''}, ${Number(input.shipQty) || 0},
-         ${input.unit || ''}, ${Number(input.unitPrice) || 0}, ${Number(input.commissionRate) || 0})
+         ${input.unit || ''}, ${Number(input.unitPrice) || 0}, ${Number(input.commissionRate) || 0},
+         ${input.consignmentRate != null ? normConsignmentRate(input.consignmentRate) : null})
     `
   })
   return id
@@ -334,7 +353,7 @@ export async function addSales(org: string, id: string, addQty: number, date?: s
 
 // 買取(卸売): 組合の検品。A品/B品(等級別単価)・廃棄数を入力。
 // complete=true で検品確定＝成立(completed)。false は途中保存(検品中)。
-export async function gradeTransaction(org: string, id: string, f: { aQty: number; aPrice: number; bQty: number; bPrice: number; discardQty?: number; confirmedQty?: number; deliveryQty?: number; commissionRate?: number; complete?: boolean }): Promise<void> {
+export async function gradeTransaction(org: string, id: string, f: { aQty: number; aPrice: number; bQty: number; bPrice: number; discardQty?: number; confirmedQty?: number; deliveryQty?: number; commissionRate?: number; consignmentRate?: number; complete?: boolean }): Promise<void> {
   await initTxTables()
   await withRetry(async () => {
     const sql = getSql()
@@ -346,6 +365,7 @@ export async function gradeTransaction(org: string, id: string, f: { aQty: numbe
         grade_b_qty = ${Number(f.bQty) || 0}, grade_b_price = ${Number(f.bPrice) || 0},
         discard_qty = ${Number(f.discardQty) || 0},
         commission_rate = COALESCE(${f.commissionRate ?? null}, commission_rate),
+        consignment_rate = COALESCE(${f.consignmentRate ?? null}, consignment_rate),
         status = ${f.complete ? 'completed' : 'confirmed'}, updated_at = NOW()
       WHERE org = ${org} AND id = ${id} AND type = '卸売' AND status IN ('shipped','confirmed')
     `
@@ -353,7 +373,7 @@ export async function gradeTransaction(org: string, id: string, f: { aQty: numbe
 }
 
 // 組合: 納品数を確定・単価/手数料率を調整して confirmed へ
-export async function confirmTransaction(org: string, id: string, fields: { deliveryQty: number; unitPrice?: number; commissionRate?: number; location?: string }): Promise<void> {
+export async function confirmTransaction(org: string, id: string, fields: { deliveryQty: number; unitPrice?: number; commissionRate?: number; consignmentRate?: number; location?: string }): Promise<void> {
   await initTxTables()
   await withRetry(async () => {
     const sql = getSql()
@@ -362,6 +382,7 @@ export async function confirmTransaction(org: string, id: string, fields: { deli
         delivery_qty = ${Number(fields.deliveryQty) || 0},
         unit_price = COALESCE(${fields.unitPrice ?? null}, unit_price),
         commission_rate = COALESCE(${fields.commissionRate ?? null}, commission_rate),
+        consignment_rate = COALESCE(${fields.consignmentRate ?? null}, consignment_rate),
         location = COALESCE(${fields.location ?? null}, location),
         status = 'confirmed',
         updated_at = NOW()
@@ -410,17 +431,29 @@ export async function completeTransaction(org: string, id: string): Promise<void
 // 棚残チャネル（引取・惣菜・割引）の共通更新。産直のみ。
 // 対象チャネルの数量を絶対値で更新し、棚残を負にしないよう上限を掛け、
 // 全チャネル合計が納品数に達したら completed。
+// 棚残チャネル（引取・惣菜・割引・廃棄）の入力結果。
+// 棚残に収まらず切り詰めた場合に呼び出し側へ知らせる（黙って捨てないため）。
+export interface ChannelResult {
+  requested: number
+  applied: number
+  clamped: boolean
+  shelf: number
+  reason: 'ok' | 'shelf' | 'not-applicable'
+}
+
 async function setChannelQty(
   org: string, id: string,
   channel: 'retrieved_qty' | 'souzai_qty' | 'discount_qty' | 'discard_qty',
   qty: number,
   extra?: { discountUnitPrice?: number; floorPrice?: boolean },
-): Promise<void> {
+): Promise<ChannelResult> {
   await initTxTables()
-  await withRetry(async () => {
+  return withRetry(async () => {
     const sql = getSql()
     const rows = await sql`SELECT type, delivery_qty, sales_qty, retrieved_qty, souzai_qty, discount_qty, discard_qty, unit_price FROM iwkagri_transactions WHERE org = ${org} AND id = ${id}`
-    if (!rows.length || rows[0].type === '卸売') return
+    if (!rows.length || rows[0].type === '卸売') {
+      return { requested: Number(qty) || 0, applied: 0, clamped: true, shelf: 0, reason: 'not-applicable' as const }
+    }
     const dq = Number(rows[0].delivery_qty) || 0
     const others = ['retrieved_qty', 'souzai_qty', 'discount_qty', 'discard_qty']
       .filter(c => c !== channel)
@@ -449,16 +482,22 @@ async function setChannelQty(
     } else {
       await sql`UPDATE iwkagri_transactions SET discount_qty = ${q}, discount_unit_price = ${dup}, status = ${status}, updated_at = NOW() WHERE org = ${org} AND id = ${id} AND status IN ('confirmed','sales_entered')`
     }
+    const requested = Math.max(0, Number(qty) || 0)
+    return {
+      requested, applied: q, clamped: q !== requested,
+      shelf: Math.round(Math.max(0, dq - (q + others)) * 10) / 10,
+      reason: q !== requested ? ('shelf' as const) : ('ok' as const),
+    }
   })
 }
 
 // 引取依頼: 生産者が引き取る数を確定（産直のみ）
-export async function retrieveTransaction(org: string, id: string, retrievedQty: number): Promise<void> {
+export async function retrieveTransaction(org: string, id: string, retrievedQty: number): Promise<ChannelResult> {
   return setChannelQty(org, id, 'retrieved_qty', retrievedQty)
 }
 
 // 廃棄: 売れ残りの廃棄数を記録（無償・棚残から減算・産直のみ）
-export async function discardTransaction(org: string, id: string, discardQty: number): Promise<void> {
+export async function discardTransaction(org: string, id: string, discardQty: number): Promise<ChannelResult> {
   return setChannelQty(org, id, 'discard_qty', discardQty)
 }
 
@@ -490,21 +529,21 @@ export async function distributeTransaction(org: string, id: string, allocations
     for (const a of allocs.slice(1)) {
       const nid = uid()
       await sql`INSERT INTO iwkagri_transactions
-        (id, org, type, status, date, producer, seller, location, product, ship_qty, delivery_qty, sales_qty, unit, unit_price, commission_rate, carry_from_id)
+        (id, org, type, status, date, producer, seller, location, product, ship_qty, delivery_qty, sales_qty, unit, unit_price, commission_rate, consignment_rate, carry_from_id)
         VALUES (${nid}, ${org}, ${t.type}, 'confirmed', ${t.date}, ${t.producer}, ${a.seller}, ${a.location}, ${t.product},
-                ${a.qty}, ${a.qty}, 0, ${t.unit || ''}, ${t.unitPrice}, ${t.commissionRate}, ${t.id})`
+                ${a.qty}, ${a.qty}, 0, ${t.unit || ''}, ${t.unitPrice}, ${t.commissionRate}, ${t.consignmentRate ?? null}, ${t.id})`
     }
     return { count: allocs.length }
   })
 }
 
 // 惣菜利用: 販売者が3割価格で買い取る数を記録（産直のみ）
-export async function souzaiTransaction(org: string, id: string, souzaiQty: number): Promise<void> {
+export async function souzaiTransaction(org: string, id: string, souzaiQty: number): Promise<ChannelResult> {
   return setChannelQty(org, id, 'souzai_qty', souzaiQty)
 }
 
 // 割引販売: 販売者が割引価格（半額〜定価）で売った数を記録（産直のみ）
-export async function discountSaleTransaction(org: string, id: string, discountQty: number, discountUnitPrice: number): Promise<void> {
+export async function discountSaleTransaction(org: string, id: string, discountQty: number, discountUnitPrice: number): Promise<ChannelResult> {
   return setChannelQty(org, id, 'discount_qty', discountQty, { discountUnitPrice })
 }
 
@@ -549,7 +588,7 @@ export async function cancelTransaction(org: string, id: string): Promise<void> 
 }
 
 // 組合: 任意フィールドの調整（成立前）
-export async function patchTransaction(org: string, id: string, f: Partial<Pick<Transaction, 'type' | 'date' | 'producer' | 'seller' | 'location' | 'product' | 'shipQty' | 'deliveryQty' | 'salesQty' | 'unitPrice' | 'commissionRate'>>): Promise<void> {
+export async function patchTransaction(org: string, id: string, f: Partial<Pick<Transaction, 'type' | 'date' | 'producer' | 'seller' | 'location' | 'product' | 'shipQty' | 'deliveryQty' | 'salesQty' | 'unitPrice' | 'commissionRate' | 'consignmentRate'>>): Promise<void> {
   await initTxTables()
   await withRetry(async () => {
     const sql = getSql()
@@ -566,6 +605,7 @@ export async function patchTransaction(org: string, id: string, f: Partial<Pick<
         sales_qty = COALESCE(${f.salesQty ?? null}, sales_qty),
         unit_price = COALESCE(${f.unitPrice ?? null}, unit_price),
         commission_rate = COALESCE(${f.commissionRate ?? null}, commission_rate),
+        consignment_rate = COALESCE(${f.consignmentRate ?? null}, consignment_rate),
         updated_at = NOW()
       WHERE org = ${org} AND id = ${id} AND status <> 'settled'
     `
@@ -653,9 +693,9 @@ export async function generateInvoices(org: string, period: string): Promise<{ p
         if (remainder > 0) {
           const nid = uid()
           await sql`INSERT INTO iwkagri_transactions
-            (id, org, type, status, date, producer, seller, location, product, ship_qty, delivery_qty, sales_qty, unit, unit_price, commission_rate, carry_from_id)
+            (id, org, type, status, date, producer, seller, location, product, ship_qty, delivery_qty, sales_qty, unit, unit_price, commission_rate, consignment_rate, carry_from_id)
             VALUES (${nid}, ${org}, ${t.type}, 'confirmed', ${carryDate}, ${t.producer}, ${t.seller}, ${t.location}, ${t.product},
-                    ${remainder}, ${remainder}, 0, ${t.unit || ''}, ${t.unitPrice}, ${t.commissionRate}, ${t.id})`
+                    ${remainder}, ${remainder}, 0, ${t.unit || ''}, ${t.unitPrice}, ${t.commissionRate}, ${t.consignmentRate ?? null}, ${t.id})`
           carried++
         }
       }
@@ -689,7 +729,9 @@ export async function generateInvoices(org: string, period: string): Promise<{ p
     }
 
     for (const [party, list] of bySeller) {
-      const subtotal = list.reduce((a, t) => a + (t.amount || 0), 0)
+      // 販売者（道の駅）が組合へ支払う額 = 生産者の受取（売価×掛け率）＋ 組合手数料。
+      // 売価との差額が道の駅の取り分として店側に残る。
+      const subtotal = list.reduce((a, t) => a + (t.producerAmount || 0), 0)
       const commission = list.reduce((a, t) => a + (t.commission || 0), 0)
       const total = subtotal + commission
       const inv: Invoice = { id: uid(), period, kind: 'seller', party, subtotal, commission, total, status: 'issued' }
@@ -946,5 +988,34 @@ export async function applyStockReport(
       clamped: acceptedStock !== reportedStock,
       lines,
     }
+  })
+}
+
+// 生産者マスタの委託掛け率を、未精算の産直取引にまとめて反映する。
+// 掛け率を後から登録した場合に、進行中の取引へ適用するための操作。
+// 精算済み（settled）は金額が確定しているため対象外。
+export async function applyConsignmentRates(
+  org: string, rates: Record<string, number>,
+): Promise<{ updated: number; skipped: string[] }> {
+  await initTxTables()
+  return withRetry(async () => {
+    const sql = getSql()
+    const rows = await sql`
+      SELECT id, producer FROM iwkagri_transactions
+      WHERE org = ${org} AND type <> '卸売'
+        AND status IN ('shipped', 'confirmed', 'sales_entered', 'completed')
+    `
+    let updated = 0
+    const skipped = new Set<string>()
+    for (const r of rows as any[]) {
+      const rate = rates[r.producer]
+      if (!(Number(rate) > 0)) { skipped.add(r.producer || '（未割当）'); continue }
+      await sql`
+        UPDATE iwkagri_transactions SET consignment_rate = ${normConsignmentRate(rate)}, updated_at = NOW()
+        WHERE org = ${org} AND id = ${r.id}
+      `
+      updated++
+    }
+    return { updated, skipped: Array.from(skipped) }
   })
 }
