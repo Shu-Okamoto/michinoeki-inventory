@@ -6,6 +6,6 @@
   "regions": ["icn1"],
   "crons": [
     { "path": "/api/cron/send-sales", "schedule": "0 8 * * *" },
-    { "path": "/api/cron/import-sales", "schedule": "40 * * * *" }
+    { "path": "/api/cron/import-sales", "schedule": "10 10 * * *" }
   ]
 }

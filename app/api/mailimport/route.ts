@@ -4,21 +4,11 @@ import { kvGet, kvSet } from '@/lib/db'
 import { ORG, hasOperationalAccess, resolveRoleByEmail } from '@/lib/users'
 import { authOptions } from '@/lib/auth'
 import { listMailImports, getMailImport, correctMailImport } from '@/lib/mailimport'
+import { runGmailImport, type GmailSettings } from '@/lib/gmailimport'
 import { initTxTables } from '@/lib/transactions'
 
 // メール自動取込の設定・履歴・誤読修正。
 // 取込そのものは /api/cron/import-sales が行う（ここは管理画面向け）。
-
-interface GmailSettings {
-  autoImport?: boolean
-  labelId?: string
-  labelName?: string
-  defaultSeller?: string
-  sellerByEmail?: Record<string, string>
-  refreshToken?: string
-  updatedAt?: string
-  updatedBy?: string
-}
 
 // リフレッシュトークンは秘密情報なので画面には返さない
 function publicSettings(s: GmailSettings) {
@@ -111,6 +101,19 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, record: rec })
     } catch (e: any) {
       return NextResponse.json({ error: e?.message || '修正に失敗しました' }, { status: 400 })
+    }
+  }
+
+  // 「今すぐ取り込む」。Hobbyプランのcronは1日1回しか回せないため、
+  // 必要なときに画面から取り込めるようにしている。
+  if (action === 'run') {
+    try {
+      const r = await runGmailImport({ ignoreDisabled: true })
+      if (r.ran) await kvSet(ORG, 'gmail_settings', { ...cur, lastRunAt: new Date().toISOString() })
+      const settings: GmailSettings = (await kvGet(ORG, 'gmail_settings')) || {}
+      return NextResponse.json({ ok: true, run: r, settings: publicSettings(settings) })
+    } catch (e: any) {
+      return NextResponse.json({ error: e?.message || '取り込みに失敗しました' }, { status: 500 })
     }
   }
 

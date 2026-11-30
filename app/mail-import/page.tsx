@@ -12,7 +12,7 @@ interface MailImport {
 interface Settings {
   autoImport?: boolean; labelId?: string; labelName?: string
   defaultSeller?: string; sellerByEmail?: Record<string, string>
-  hasRefreshToken?: boolean; updatedAt?: string; updatedBy?: string
+  hasRefreshToken?: boolean; lastRunAt?: string; updatedAt?: string; updatedBy?: string
 }
 
 const STATUS: Record<string, { label: string; color: string }> = {
@@ -31,6 +31,7 @@ export default function MailImportPage() {
   const [mapText, setMapText] = useState('')
   const [defaultSeller, setDefaultSeller] = useState('')
   const [labelId, setLabelId] = useState('')
+  const [running, setRunning] = useState(false)
 
   const load = async () => {
     setLoading(true)
@@ -77,6 +78,21 @@ export default function MailImportPage() {
     if (j) { setMsg(on ? '自動取り込みを有効にしました' : '自動取り込みを停止しました'); setSettings(j.settings) }
   }
 
+  // 今すぐ取り込む。cronは1日1回しか回らないので、必要なときはここから。
+  const runNow = async () => {
+    setRunning(true); setMsg('メールを取り込んでいます…')
+    const j = await post({ action: 'run' })
+    setRunning(false)
+    if (j) {
+      const s = j.run?.summary
+      setMsg(j.run?.ran
+        ? `取り込みが終わりました（新規 ${s?.imported ?? 0} 件 / 既に取込済 ${s?.skipped ?? 0} 件 / 失敗 ${s?.failed ?? 0} 件）`
+        : `取り込みを実行できませんでした: ${j.run?.reason || '原因不明'}`)
+      if (j.settings) setSettings(j.settings)
+      load()
+    }
+  }
+
   const startEdit = (rec: MailImport) => {
     setEditing(rec.messageId)
     setDraft(rec.parsed.length ? rec.parsed.map(i => ({ ...i })) : [{ product: '', qty: 0 }])
@@ -93,7 +109,8 @@ export default function MailImportPage() {
       <div style={{ maxWidth: 980, margin: '0 auto', padding: 16 }}>
         <h1 style={{ fontSize: 20, fontWeight: 700, marginBottom: 4 }}>📧 メールからの売上自動取込</h1>
         <p style={{ fontSize: 13, color: '#666', marginBottom: 16 }}>
-          店舗から届く販売数のメールを定期的に読み取り、取引の販売数へ自動で反映します。
+          店舗から届く販売数のメールを読み取り、取引の販売数へ自動で反映します。
+          定期実行は1日1回（19:10頃）です。すぐに反映したいときは「今すぐ取り込む」を押してください。
           読み違いがあった場合は、下の履歴から数量を直せます（いったん取り消して入れ直します）。
         </p>
 
@@ -117,6 +134,14 @@ export default function MailImportPage() {
             {settings.autoImport
               ? <button onClick={() => toggleAuto(false)} style={btnGhost}>停止する</button>
               : <button onClick={() => toggleAuto(true)} style={btn}>有効にする</button>}
+            <button onClick={runNow} disabled={running} style={{ ...btn, background: running ? '#9ca3af' : '#2563eb' }}>
+              {running ? '取り込み中…' : '今すぐ取り込む'}
+            </button>
+            {settings.lastRunAt && (
+              <span style={{ fontSize: 12, color: '#666' }}>
+                最終実行：{new Date(settings.lastRunAt).toLocaleString('ja-JP')}
+              </span>
+            )}
             {!settings.hasRefreshToken && (
               <span style={{ fontSize: 12, color: '#dc2626' }}>
                 ※ 有効にするには、Googleアカウントでログインした状態で操作してください
