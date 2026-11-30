@@ -6,6 +6,7 @@ import Link from 'next/link'
 import styles from './shell.module.css'
 
 const ITEMS = {
+  portal:    { href: '/portal',    label: '🏠 ポータル' },
   news:      { href: '/news',      label: '📢 お知らせ' },
   deals:     { href: '/deals',     label: '🤝 取引（産直/卸売）' },
   settlement:{ href: '/settlement',label: '🧮 月末締め・請求書' },
@@ -49,27 +50,27 @@ export function toolsForView(view: View) {
 function groupsForView(view: View) {
   // 表示順: お知らせ / ワークフロー / 共配システム / 在庫管理ツール / 管理
   if (view === 'admin') return [
-    { title: 'お知らせ', items: [ITEMS.news] },
+    { title: 'ホーム', items: [ITEMS.portal, ITEMS.news] },
     { title: '🤝 産直・卸売 ワークフロー', items: [ITEMS.deals, ITEMS.settlement, ITEMS.analysis, ITEMS.mailImport] },
     { title: '🚚 共配システム', items: [ITEMS.kyohai] },
     { title: '📦 在庫管理', items: [ITEMS.tools] },
     { title: '⚙️ 管理', items: [ITEMS.producers, ITEMS.settings] },
   ]
   if (view === 'partner') return [
-    { title: 'お知らせ', items: [ITEMS.news] },
+    { title: 'ホーム', items: [ITEMS.portal, ITEMS.news] },
     { title: '🤝 産直・卸売 ワークフロー', items: [ITEMS.deals, ITEMS.analysis, ITEMS.mailImport] },
     { title: '🚚 共配システム', items: [ITEMS.kyohai] },
     { title: '📦 在庫管理', items: [ITEMS.tools] },
     { title: '⚙️ マスタ登録', items: [ITEMS.master] },
   ]
   if (view === 'seller') return [
-    { title: 'お知らせ', items: [ITEMS.news] },
+    { title: 'ホーム', items: [ITEMS.portal, ITEMS.news] },
     { title: '🤝 産直・卸売 ワークフロー', items: [ITEMS.deals, ITEMS.myInvoices] },
     { title: '📦 在庫管理', items: [ITEMS.tools] },
     { title: '⚙️ マスタ登録', items: [ITEMS.master] },
   ]
   if (view === 'producer') return [
-    { title: 'お知らせ', items: [ITEMS.news] },
+    { title: 'ホーム', items: [ITEMS.portal, ITEMS.news] },
     { title: '🤝 産直・卸売 ワークフロー', items: [ITEMS.deals, ITEMS.analysis, ITEMS.myInvoices] },
     { title: '🚚 共配システム', items: [ITEMS.kyohai] },
     { title: '📦 在庫管理', items: [ITEMS.tools] },
@@ -90,6 +91,15 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname()
   const [logoOk, setLogoOk] = useState(true)
   const [menuOpen, setMenuOpen] = useState(false)
+  // ポータルのインラインフレーム内に出すときは、ヘッダーとメニューを畳んで
+  // 中身だけを見せる（枠の中に枠が二重に出ないようにする）
+  const [embedded, setEmbedded] = useState(false)
+
+  useEffect(() => {
+    const inFrame = window.self !== window.top
+    const asked = new URLSearchParams(window.location.search).get('embed') === '1'
+    setEmbedded(inFrame || asked)
+  }, [])
 
   useEffect(() => {
     if (status === 'unauthenticated') router.push('/')
@@ -118,6 +128,16 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const view = roleToView(role)
   const groups = groupsForView(view)
   const identity = session.user?.email || (session.user as any)?.loginId || session.user?.name || ''
+
+  // 埋め込み表示: 中身だけを返す
+  if (embedded) {
+    if (view === 'guest') return (
+      <main className={styles.main}>
+        <p style={{ fontSize: 13, color: 'var(--muted)' }}>アクセス権限がありません。</p>
+      </main>
+    )
+    return <main className={styles.main}>{children}</main>
+  }
 
   return (
     <div className={styles.shell}>

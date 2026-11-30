@@ -9,6 +9,7 @@ import { importMail } from '@/lib/mailimport'
 // cronにはログインセッションがないため、Gmailへのアクセスは
 // 設定画面で保存したリフレッシュトークンを使って行う
 // （設定 → Gmail連携 の「自動取り込みを有効にする」で保存される）。
+export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
 function authorized(req: NextRequest): boolean {
