@@ -29,6 +29,7 @@ export interface MasterUser {
   bankAccountType?: string
   bankAccountNumber?: string
   bankAccountHolder?: string
+  consignmentRate?: number   // 産直委託の掛け率（売価のうち生産者が受け取る割合。0.7 なら70%）
 }
 
 // パスワードを salt:hash 形式へ
