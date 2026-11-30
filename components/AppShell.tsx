@@ -85,6 +85,32 @@ function currentLabel(pathname: string): string {
   return hit ? hit.label : ''
 }
 
+// 在庫管理ツールの各画面。ここからは在庫管理のホーム（/tools）へ戻す。
+const TOOL_HREFS: string[] = [ITEMS.dashboard, ITEMS.send, ITEMS.sales, ITEMS.history, ITEMS.email].map(i => i.href)
+
+// 画面の上に出す「戻る」ボタン。迷子にならないように、各画面から必ず
+// ひとつ上のホームへ戻れるようにしている。
+function BackBar({ pathname }: { pathname: string }) {
+  let to = '', label = ''
+  if (TOOL_HREFS.includes(pathname)) {
+    to = ITEMS.tools.href; label = '← 在庫管理ホームへ'
+  } else if (pathname === ITEMS.tools.href) {
+    to = ITEMS.portal.href; label = '← ポータルへ'
+  }
+  if (!to) return null
+  return (
+    <div style={{ marginBottom: 14 }}>
+      <Link href={to} style={{
+        display: 'inline-block', background: 'var(--surface)', color: 'var(--fg)',
+        border: '1px solid var(--border)', borderRadius: 8, padding: '8px 14px',
+        fontSize: 13, fontWeight: 600, textDecoration: 'none',
+      }}>
+        {label}
+      </Link>
+    </div>
+  )
+}
+
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const { data: session, status } = useSession()
   const router = useRouter()
@@ -136,7 +162,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         <p style={{ fontSize: 13, color: 'var(--muted)' }}>アクセス権限がありません。</p>
       </main>
     )
-    return <main className={styles.main}>{children}</main>
+    return <main className={styles.main}><BackBar pathname={pathname} />{children}</main>
   }
 
   return (
@@ -208,7 +234,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
               </nav>
             </>
           )}
-          <main className={styles.main}>{children}</main>
+          <main className={styles.main}><BackBar pathname={pathname} />{children}</main>
         </>
       )}
     </div>
