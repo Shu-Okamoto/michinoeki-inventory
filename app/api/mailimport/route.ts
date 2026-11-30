@@ -1,0 +1,124 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { getServerSession } from 'next-auth'
+import { kvGet, kvSet } from '@/lib/db'
+import { ORG, hasOperationalAccess, resolveRoleByEmail } from '@/lib/users'
+import { authOptions } from '@/lib/auth'
+import { listMailImports, getMailImport, correctMailImport } from '@/lib/mailimport'
+import { initTxTables } from '@/lib/transactions'
+
+// メール自動取込の設定・履歴・誤読修正。
+// 取込そのものは /api/cron/import-sales が行う（ここは管理画面向け）。
+
+interface GmailSettings {
+  autoImport?: boolean
+  labelId?: string
+  labelName?: string
+  defaultSeller?: string
+  sellerByEmail?: Record<string, string>
+  refreshToken?: string
+  updatedAt?: string
+  updatedBy?: string
+}
+
+// リフレッシュトークンは秘密情報なので画面には返さない
+function publicSettings(s: GmailSettings) {
+  const { refreshToken, ...rest } = s || {}
+  return { ...rest, hasRefreshToken: !!refreshToken }
+}
+
+async function guard() {
+  const session = await getServerSession(authOptions)
+  const email = session?.user?.email
+  if (!email) return { error: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
+  const { role } = await resolveRoleByEmail(email)
+  if (!hasOperationalAccess(role)) {
+    return { error: NextResponse.json({ error: '権限がありません' }, { status: 403 }) }
+  }
+  return { session, role }
+}
+
+export async function GET() {
+  const g = await guard()
+  if (g.error) return g.error
+  await initTxTables()
+  const settings: GmailSettings = (await kvGet(ORG, 'gmail_settings')) || {}
+  const imports = await listMailImports(ORG, 100)
+  return NextResponse.json({ settings: publicSettings(settings), imports })
+}
+
+export async function POST(req: NextRequest) {
+  const g = await guard()
+  if (g.error) return g.error
+  await initTxTables()
+
+  const body = await req.json()
+  const action = body.action as string
+  const cur: GmailSettings = (await kvGet(ORG, 'gmail_settings')) || {}
+  const who = g.session?.user?.email || ''
+
+  if (action === 'save_settings') {
+    const next: GmailSettings = {
+      ...cur,
+      labelId: body.labelId ?? cur.labelId,
+      labelName: body.labelName ?? cur.labelName,
+      defaultSeller: body.defaultSeller ?? cur.defaultSeller,
+      sellerByEmail: body.sellerByEmail ?? cur.sellerByEmail,
+      updatedAt: new Date().toISOString(),
+      updatedBy: who,
+    }
+    await kvSet(ORG, 'gmail_settings', next)
+    return NextResponse.json({ ok: true, settings: publicSettings(next) })
+  }
+
+  // 自動取り込みを有効にする。cronにはログインセッションが無いため、
+  // いまログインしているGoogleアカウントのリフレッシュトークンを保存して使う。
+  if (action === 'enable') {
+    const token = (g.session as any)?.refreshToken
+    if (!token && !cur.refreshToken) {
+      return NextResponse.json({
+        error: 'Googleのリフレッシュトークンが取得できませんでした。いったんログアウトし、Googleアカウントで再度ログインし直してから有効にしてください。',
+      }, { status: 400 })
+    }
+    const next: GmailSettings = {
+      ...cur, autoImport: true,
+      refreshToken: token || cur.refreshToken,
+      updatedAt: new Date().toISOString(), updatedBy: who,
+    }
+    await kvSet(ORG, 'gmail_settings', next)
+    return NextResponse.json({ ok: true, settings: publicSettings(next) })
+  }
+
+  if (action === 'disable') {
+    const next: GmailSettings = { ...cur, autoImport: false, updatedAt: new Date().toISOString(), updatedBy: who }
+    await kvSet(ORG, 'gmail_settings', next)
+    return NextResponse.json({ ok: true, settings: publicSettings(next) })
+  }
+
+  // 保存済みのリフレッシュトークンを消す（連携の解除）
+  if (action === 'revoke') {
+    const next: GmailSettings = { ...cur, autoImport: false, refreshToken: undefined, updatedAt: new Date().toISOString(), updatedBy: who }
+    await kvSet(ORG, 'gmail_settings', next)
+    return NextResponse.json({ ok: true, settings: publicSettings(next) })
+  }
+
+  // 誤読の修正。反映済みの数量を取り消して、直した数量で入れ直す。
+  if (action === 'correct') {
+    const messageId = String(body.messageId || '')
+    if (!messageId) return NextResponse.json({ error: 'messageId が必要です' }, { status: 400 })
+    const items = Array.isArray(body.items) ? body.items : []
+    try {
+      const rec = await correctMailImport(ORG, messageId, items, body.date || undefined)
+      return NextResponse.json({ ok: true, record: rec })
+    } catch (e: any) {
+      return NextResponse.json({ error: e?.message || '修正に失敗しました' }, { status: 400 })
+    }
+  }
+
+  if (action === 'get') {
+    const rec = await getMailImport(ORG, String(body.messageId || ''))
+    if (!rec) return NextResponse.json({ error: '取込記録が見つかりません' }, { status: 404 })
+    return NextResponse.json({ ok: true, record: rec })
+  }
+
+  return NextResponse.json({ error: '不明な操作です' }, { status: 400 })
+}

@@ -20,6 +20,7 @@ const ITEMS = {
   analysis:  { href: '/shipment-analysis', label: '📊 出荷分析' },
   tools:     { href: '/tools',     label: '📦 在庫管理ツール' },
   myInvoices:{ href: '/my-invoices', label: '🧾 自分の請求書' },
+  mailImport:{ href: '/mail-import', label: '📧 メール取込' },
   settings:  { href: '/settings',  label: '⚙️ 設定' },
 }
 
@@ -49,14 +50,14 @@ function groupsForView(view: View) {
   // 表示順: お知らせ / ワークフロー / 共配システム / 在庫管理ツール / 管理
   if (view === 'admin') return [
     { title: 'お知らせ', items: [ITEMS.news] },
-    { title: '🤝 産直・卸売 ワークフロー', items: [ITEMS.deals, ITEMS.settlement, ITEMS.analysis] },
+    { title: '🤝 産直・卸売 ワークフロー', items: [ITEMS.deals, ITEMS.settlement, ITEMS.analysis, ITEMS.mailImport] },
     { title: '🚚 共配システム', items: [ITEMS.kyohai] },
     { title: '📦 在庫管理', items: [ITEMS.tools] },
     { title: '⚙️ 管理', items: [ITEMS.producers, ITEMS.settings] },
   ]
   if (view === 'partner') return [
     { title: 'お知らせ', items: [ITEMS.news] },
-    { title: '🤝 産直・卸売 ワークフロー', items: [ITEMS.deals, ITEMS.analysis] },
+    { title: '🤝 産直・卸売 ワークフロー', items: [ITEMS.deals, ITEMS.analysis, ITEMS.mailImport] },
     { title: '🚚 共配システム', items: [ITEMS.kyohai] },
     { title: '📦 在庫管理', items: [ITEMS.tools] },
     { title: '⚙️ マスタ登録', items: [ITEMS.master] },

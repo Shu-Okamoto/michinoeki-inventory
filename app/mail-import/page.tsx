@@ -1,0 +1,251 @@
+'use client'
+
+import { useEffect, useState } from 'react'
+import AppShell from '@/components/AppShell'
+
+interface Item { product: string; qty: number }
+interface Applied { product: string; qty: number; unallocated: number; allocations: any[] }
+interface MailImport {
+  messageId: string; date: string; seller: string; subject: string; fromAddr: string; body: string
+  parsed: Item[]; applied: Applied[]; status: 'applied' | 'partial' | 'failed'; error?: string; createdAt?: string
+}
+interface Settings {
+  autoImport?: boolean; labelId?: string; labelName?: string
+  defaultSeller?: string; sellerByEmail?: Record<string, string>
+  hasRefreshToken?: boolean; updatedAt?: string; updatedBy?: string
+}
+
+const STATUS: Record<string, { label: string; color: string }> = {
+  applied: { label: '取込済', color: '#16a34a' },
+  partial: { label: '一部のみ', color: '#d97706' },
+  failed: { label: '失敗', color: '#dc2626' },
+}
+
+export default function MailImportPage() {
+  const [settings, setSettings] = useState<Settings>({})
+  const [imports, setImports] = useState<MailImport[]>([])
+  const [loading, setLoading] = useState(true)
+  const [msg, setMsg] = useState('')
+  const [editing, setEditing] = useState<string | null>(null)
+  const [draft, setDraft] = useState<Item[]>([])
+  const [mapText, setMapText] = useState('')
+  const [defaultSeller, setDefaultSeller] = useState('')
+  const [labelId, setLabelId] = useState('')
+
+  const load = async () => {
+    setLoading(true)
+    const r = await fetch('/api/mailimport')
+    if (r.ok) {
+      const j = await r.json()
+      setSettings(j.settings || {})
+      setImports(j.imports || [])
+      setDefaultSeller(j.settings?.defaultSeller || '')
+      setLabelId(j.settings?.labelId || '')
+      setMapText(Object.entries(j.settings?.sellerByEmail || {}).map(([k, v]) => `${k} = ${v}`).join('\n'))
+    } else {
+      setMsg('読み込みに失敗しました（権限がない可能性があります）')
+    }
+    setLoading(false)
+  }
+  useEffect(() => { load() }, [])
+
+  const post = async (payload: any) => {
+    const r = await fetch('/api/mailimport', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    })
+    const j = await r.json().catch(() => ({}))
+    if (!r.ok) { setMsg(j.error || '操作に失敗しました'); return null }
+    return j
+  }
+
+  const saveSettings = async () => {
+    const sellerByEmail: Record<string, string> = {}
+    mapText.split('\n').forEach(line => {
+      const m = line.split('=')
+      if (m.length >= 2) {
+        const k = m[0].trim().toLowerCase()
+        const v = m.slice(1).join('=').trim()
+        if (k && v) sellerByEmail[k] = v
+      }
+    })
+    const j = await post({ action: 'save_settings', sellerByEmail, defaultSeller, labelId })
+    if (j) { setMsg('設定を保存しました'); setSettings(j.settings) }
+  }
+
+  const toggleAuto = async (on: boolean) => {
+    const j = await post({ action: on ? 'enable' : 'disable' })
+    if (j) { setMsg(on ? '自動取り込みを有効にしました' : '自動取り込みを停止しました'); setSettings(j.settings) }
+  }
+
+  const startEdit = (rec: MailImport) => {
+    setEditing(rec.messageId)
+    setDraft(rec.parsed.length ? rec.parsed.map(i => ({ ...i })) : [{ product: '', qty: 0 }])
+  }
+
+  const saveCorrection = async (rec: MailImport) => {
+    const items = draft.filter(i => i.product.trim() && Number(i.qty) > 0)
+    const j = await post({ action: 'correct', messageId: rec.messageId, items })
+    if (j) { setMsg('修正を反映しました'); setEditing(null); load() }
+  }
+
+  return (
+    <AppShell>
+      <div style={{ maxWidth: 980, margin: '0 auto', padding: 16 }}>
+        <h1 style={{ fontSize: 20, fontWeight: 700, marginBottom: 4 }}>📧 メールからの売上自動取込</h1>
+        <p style={{ fontSize: 13, color: '#666', marginBottom: 16 }}>
+          店舗から届く販売数のメールを定期的に読み取り、取引の販売数へ自動で反映します。
+          読み違いがあった場合は、下の履歴から数量を直せます（いったん取り消して入れ直します）。
+        </p>
+
+        {msg && (
+          <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 8, padding: 10, marginBottom: 14, fontSize: 13 }}>
+            {msg} <button onClick={() => setMsg('')} style={{ float: 'right', border: 'none', background: 'none', cursor: 'pointer' }}>✕</button>
+          </div>
+        )}
+
+        {/* 設定 */}
+        <section style={{ border: '1px solid #e5e7eb', borderRadius: 10, padding: 16, marginBottom: 20 }}>
+          <h2 style={{ fontSize: 15, fontWeight: 700, marginBottom: 10 }}>設定</h2>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12, flexWrap: 'wrap' }}>
+            <span style={{
+              padding: '3px 10px', borderRadius: 999, fontSize: 12, fontWeight: 700, color: '#fff',
+              background: settings.autoImport ? '#16a34a' : '#9ca3af',
+            }}>
+              {settings.autoImport ? '自動取り込み：有効' : '自動取り込み：停止中'}
+            </span>
+            {settings.autoImport
+              ? <button onClick={() => toggleAuto(false)} style={btnGhost}>停止する</button>
+              : <button onClick={() => toggleAuto(true)} style={btn}>有効にする</button>}
+            {!settings.hasRefreshToken && (
+              <span style={{ fontSize: 12, color: '#dc2626' }}>
+                ※ 有効にするには、Googleアカウントでログインした状態で操作してください
+              </span>
+            )}
+          </div>
+
+          <label style={lbl}>対象ラベルID（空欄なら受信トレイ）</label>
+          <input value={labelId} onChange={e => setLabelId(e.target.value)} placeholder="INBOX" style={inp} />
+
+          <label style={lbl}>販売先が特定できないときの既定の販売先</label>
+          <input value={defaultSeller} onChange={e => setDefaultSeller(e.target.value)} placeholder="（空欄なら取り込まない）" style={inp} />
+
+          <label style={lbl}>送信元メールアドレス → 販売先（1行に1件、「アドレス = 販売先名」）</label>
+          <textarea
+            value={mapText} onChange={e => setMapText(e.target.value)} rows={5}
+            placeholder={'nishi@example.com = みかわ 西店\nminami@example.com = みかわ 南店\n@example.com = みかわ 本部'}
+            style={{ ...inp, fontFamily: 'monospace', fontSize: 13 }}
+          />
+          <p style={{ fontSize: 12, color: '#666', margin: '4px 0 10px' }}>
+            「@ドメイン名」だけを書くと、そのドメインから届いたメールすべてに適用されます。
+          </p>
+
+          <button onClick={saveSettings} style={btn}>設定を保存</button>
+        </section>
+
+        {/* 取込履歴 */}
+        <section>
+          <h2 style={{ fontSize: 15, fontWeight: 700, marginBottom: 10 }}>取込履歴</h2>
+          {loading && <p style={{ fontSize: 13, color: '#666' }}>読み込み中…</p>}
+          {!loading && imports.length === 0 && <p style={{ fontSize: 13, color: '#666' }}>まだ取り込んだメールはありません。</p>}
+
+          {imports.map(rec => {
+            const st = STATUS[rec.status] || STATUS.failed
+            const isEdit = editing === rec.messageId
+            return (
+              <div key={rec.messageId} style={{ border: '1px solid #e5e7eb', borderRadius: 10, padding: 14, marginBottom: 12 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: 14 }}>{rec.subject}</div>
+                    <div style={{ fontSize: 12, color: '#666' }}>
+                      {rec.date}　{rec.seller || '（販売先不明）'}　{rec.fromAddr}
+                    </div>
+                  </div>
+                  <span style={{ padding: '3px 10px', borderRadius: 999, fontSize: 12, fontWeight: 700, color: '#fff', background: st.color, height: 'fit-content' }}>
+                    {st.label}
+                  </span>
+                </div>
+
+                {rec.error && (
+                  <div style={{ background: '#fef2f2', border: '1px solid #fecaca', borderRadius: 6, padding: 8, margin: '8px 0', fontSize: 12 }}>
+                    {rec.error}
+                  </div>
+                )}
+
+                {!isEdit && rec.parsed.length > 0 && (
+                  <table style={{ width: '100%', fontSize: 13, marginTop: 8, borderCollapse: 'collapse' }}>
+                    <thead>
+                      <tr style={{ background: '#f9fafb' }}>
+                        <th style={th}>商品</th><th style={th}>読み取った販売数</th><th style={th}>反映できた数</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rec.parsed.map((p, i) => {
+                        const a = rec.applied.find(x => x.product === p.product)
+                        return (
+                          <tr key={i}>
+                            <td style={td}>{p.product}</td>
+                            <td style={{ ...td, textAlign: 'right' }}>{p.qty}</td>
+                            <td style={{ ...td, textAlign: 'right', color: a && a.unallocated > 0 ? '#d97706' : undefined }}>
+                              {a ? a.qty : 0}
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                )}
+
+                {isEdit && (
+                  <div style={{ marginTop: 10 }}>
+                    {draft.map((d, i) => (
+                      <div key={i} style={{ display: 'flex', gap: 8, marginBottom: 6 }}>
+                        <input
+                          value={d.product} placeholder="商品名"
+                          onChange={e => setDraft(draft.map((x, j) => j === i ? { ...x, product: e.target.value } : x))}
+                          style={{ ...inp, margin: 0, flex: 2 }}
+                        />
+                        <input
+                          type="number" step="0.1" min="0" value={d.qty} placeholder="販売数"
+                          onChange={e => setDraft(draft.map((x, j) => j === i ? { ...x, qty: Number(e.target.value) } : x))}
+                          style={{ ...inp, margin: 0, flex: 1 }}
+                        />
+                        <button onClick={() => setDraft(draft.filter((_, j) => j !== i))} style={btnGhost}>削除</button>
+                      </div>
+                    ))}
+                    <button onClick={() => setDraft([...draft, { product: '', qty: 0 }])} style={btnGhost}>行を追加</button>
+                  </div>
+                )}
+
+                <details style={{ marginTop: 8 }}>
+                  <summary style={{ fontSize: 12, color: '#666', cursor: 'pointer' }}>メール本文を見る</summary>
+                  <pre style={{ whiteSpace: 'pre-wrap', fontSize: 12, background: '#f9fafb', padding: 8, borderRadius: 6, marginTop: 6 }}>
+                    {rec.body}
+                  </pre>
+                </details>
+
+                <div style={{ marginTop: 10, display: 'flex', gap: 8 }}>
+                  {isEdit ? (
+                    <>
+                      <button onClick={() => saveCorrection(rec)} style={btn}>この内容で入れ直す</button>
+                      <button onClick={() => setEditing(null)} style={btnGhost}>やめる</button>
+                    </>
+                  ) : (
+                    <button onClick={() => startEdit(rec)} style={btnGhost}>読み取りを修正する</button>
+                  )}
+                </div>
+              </div>
+            )
+          })}
+        </section>
+      </div>
+    </AppShell>
+  )
+}
+
+const btn: any = { background: '#16a34a', color: '#fff', border: 'none', borderRadius: 6, padding: '8px 14px', fontSize: 13, fontWeight: 600, cursor: 'pointer' }
+const btnGhost: any = { background: '#fff', color: '#374151', border: '1px solid #d1d5db', borderRadius: 6, padding: '8px 14px', fontSize: 13, cursor: 'pointer' }
+const lbl: any = { display: 'block', fontSize: 12, fontWeight: 600, marginTop: 10, marginBottom: 4 }
+const inp: any = { width: '100%', padding: '8px 10px', border: '1px solid #d1d5db', borderRadius: 6, fontSize: 14, marginBottom: 4, boxSizing: 'border-box' }
+const th: any = { textAlign: 'left', padding: '6px 8px', borderBottom: '1px solid #e5e7eb', fontSize: 12 }
+const td: any = { padding: '6px 8px', borderBottom: '1px solid #f3f4f6' }

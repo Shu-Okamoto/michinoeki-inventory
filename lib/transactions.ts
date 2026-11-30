@@ -130,10 +130,10 @@ export function normConsignmentRate(v: any): number {
 }
 
 // スキーマのバージョン。DDLを変更したら +1 する。
-const SCHEMA_VERSION = 3
+const SCHEMA_VERSION = 4
 
 let initPromise: Promise<void> | null = null
-function initTxTables(): Promise<void> {
+export function initTxTables(): Promise<void> {
   if (!initPromise) {
     initPromise = withRetry(async () => {
       const sql = getSql()
@@ -239,6 +239,27 @@ function initTxTables(): Promise<void> {
           CREATE INDEX IF NOT EXISTS idx_iwkagri_invoices_org_period ON iwkagri_invoices (org, period);
           ALTER TABLE iwkagri_invoices ADD COLUMN IF NOT EXISTS transferred BOOLEAN NOT NULL DEFAULT false;
           ALTER TABLE iwkagri_invoices ADD COLUMN IF NOT EXISTS transferred_at TEXT;
+
+          -- メールからの売上自動取り込みの記録。同じメールを二重に取り込まないための
+          -- 重複防止と、誤読を修正するための元データ・反映先を保持する。
+          CREATE TABLE IF NOT EXISTS iwkagri_mail_imports (
+            org TEXT NOT NULL,
+            message_id TEXT NOT NULL,
+            date TEXT NOT NULL DEFAULT '',
+            seller TEXT NOT NULL DEFAULT '',
+            subject TEXT NOT NULL DEFAULT '',
+            from_addr TEXT NOT NULL DEFAULT '',
+            body TEXT NOT NULL DEFAULT '',
+            parsed JSONB,
+            applied JSONB,
+            status TEXT NOT NULL DEFAULT 'applied',
+            error TEXT,
+            created_at TIMESTAMP DEFAULT NOW(),
+            updated_at TIMESTAMP DEFAULT NOW(),
+            PRIMARY KEY (org, message_id)
+          );
+          CREATE INDEX IF NOT EXISTS idx_iwkagri_mail_imports_org_date
+            ON iwkagri_mail_imports (org, created_at DESC);
 
           INSERT INTO iwkagri_schema_version (id, version, updated_at)
           VALUES (1, ${SCHEMA_VERSION}, NOW())
@@ -1017,5 +1038,74 @@ export async function applyConsignmentRates(
       updated++
     }
     return { updated, skipped: Array.from(skipped) }
+  })
+}
+
+// ---- メール／外部連携からの「販売数」の反映（古い納品から順に充当） ----
+export interface SalesAllocation { transactionId: string; qty: number }
+
+const shelfOf = (r: any) => Math.max(0,
+  (Number(r.delivery_qty) || 0) - (Number(r.sales_qty) || 0) - (Number(r.retrieved_qty) || 0)
+  - (Number(r.souzai_qty) || 0) - (Number(r.discount_qty) || 0) - (Number(r.discard_qty) || 0))
+
+// 指定の販売者・商品の「販売中」取引へ、販売数を古い順に充当する。
+// 棚残を超える分は充当しきれないため unallocated として返す（黙って捨てない）。
+export async function applySalesFifo(
+  org: string,
+  q: { seller: string; product: string; producer?: string; location?: string; qty: number; date?: string },
+): Promise<{ allocations: SalesAllocation[]; applied: number; unallocated: number }> {
+  await initTxTables()
+  return withRetry(async () => {
+    const sql = getSql()
+    const rows = await sql`
+      SELECT id, delivery_qty, sales_qty, retrieved_qty, souzai_qty, discount_qty, discard_qty
+      FROM iwkagri_transactions
+      WHERE org = ${org} AND seller = ${q.seller} AND product = ${q.product}
+        AND (${q.producer || null}::text IS NULL OR producer = ${q.producer || null})
+        AND (${q.location || null}::text IS NULL OR location = ${q.location || null})
+        AND type <> '卸売' AND status IN ('confirmed', 'sales_entered')
+      ORDER BY date ASC, id ASC
+    `
+    const allocations: SalesAllocation[] = []
+    let left = Math.max(0, Math.round((Number(q.qty) || 0) * 10) / 10)
+    for (const r of rows as any[]) {
+      if (left <= 0) break
+      const take = Math.min(left, shelfOf(r))
+      if (take <= 0) continue
+      const add = Math.round(take * 10) / 10
+      const next = Math.round(((Number(r.sales_qty) || 0) + add) * 10) / 10
+      const soldOut = shelfOf(r) - add <= 0
+      await sql`
+        UPDATE iwkagri_transactions
+        SET sales_qty = ${next}, last_sales_date = ${q.date || null},
+            status = ${soldOut ? 'completed' : 'sales_entered'}, updated_at = NOW()
+        WHERE org = ${org} AND id = ${r.id} AND status IN ('confirmed','sales_entered')
+      `
+      allocations.push({ transactionId: r.id, qty: add })
+      left = Math.round((left - add) * 10) / 10
+    }
+    const applied = Math.round(allocations.reduce((a, x) => a + x.qty, 0) * 10) / 10
+    return { allocations, applied, unallocated: left }
+  })
+}
+
+// 反映済みの販売数を取り消す（誤読の修正で、いったん元に戻すために使う）。
+export async function unapplySales(org: string, allocations: SalesAllocation[]): Promise<void> {
+  if (!allocations?.length) return
+  await initTxTables()
+  await withRetry(async () => {
+    const sql = getSql()
+    for (const a of allocations) {
+      const rows = await sql`SELECT sales_qty, status FROM iwkagri_transactions WHERE org = ${org} AND id = ${a.transactionId}`
+      if (!rows.length) continue
+      // 精算済みは金額が確定しているので戻さない
+      if ((rows[0] as any).status === 'settled') continue
+      const next = Math.max(0, Math.round(((Number((rows[0] as any).sales_qty) || 0) - (Number(a.qty) || 0)) * 10) / 10)
+      await sql`
+        UPDATE iwkagri_transactions
+        SET sales_qty = ${next}, status = 'sales_entered', updated_at = NOW()
+        WHERE org = ${org} AND id = ${a.transactionId} AND status <> 'settled'
+      `
+    }
   })
 }
