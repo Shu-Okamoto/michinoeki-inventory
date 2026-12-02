@@ -179,7 +179,9 @@ export async function runGmailImport(opts: { ignoreDisabled?: boolean; max?: num
 
   const gmail = google.gmail({ version: 'v1', auth })
 
-  const labelIds = [gs.labelId || 'INBOX', 'UNREAD']
+  // 設定にラベル名が入っていてもIDへ読み替える
+  const labelId = await resolveLabelId(gmail, gs.labelId)
+  const labelIds = [labelId, 'UNREAD']
   let messages: Array<{ id?: string | null }> = []
   try {
     const list = await gmail.users.messages.list({ userId: 'me', labelIds, maxResults: opts.max || 25 })
@@ -291,4 +293,36 @@ export async function tokenScopes(refreshToken?: string): Promise<string[] | nul
   const auth = new google.auth.OAuth2(process.env.GOOGLE_CLIENT_ID, process.env.GOOGLE_CLIENT_SECRET)
   auth.setCredentials({ refresh_token: refreshToken })
   return grantedScopes(auth)
+}
+
+// 保存したトークンでGmailのラベル（フォルダ）一覧を取る。
+// 画面でラベルを選べるようにするため。IDを手で調べる必要をなくす。
+export async function listGmailLabels(): Promise<Array<{ id: string; name: string; system: boolean }>> {
+  const gs: GmailSettings = (await kvGet(ORG, 'gmail_settings')) || {}
+  if (!gs.refreshToken) throw new Error('Gmailのリフレッシュトークンが未保存です（設定で「有効にする」を押してください）')
+  const auth = new google.auth.OAuth2(process.env.GOOGLE_CLIENT_ID, process.env.GOOGLE_CLIENT_SECRET)
+  auth.setCredentials({ refresh_token: gs.refreshToken })
+  const gmail = google.gmail({ version: 'v1', auth })
+  const res = await gmail.users.labels.list({ userId: 'me' })
+  return (res.data.labels || [])
+    .filter(l => l.id && l.name)
+    .map(l => ({ id: l.id as string, name: l.name as string, system: l.type === 'system' }))
+    .sort((a, b) => (a.system === b.system ? a.name.localeCompare(b.name, 'ja') : a.system ? 1 : -1))
+}
+
+// 設定のラベル欄にラベル名が入っていてもIDへ読み替える。
+// （IDでなければならない、という制約をなくすため）
+export async function resolveLabelId(gmail: any, given?: string): Promise<string> {
+  const v = (given || '').trim()
+  if (!v) return 'INBOX'
+  // システムラベルとラベルIDはそのまま使える
+  if (/^(INBOX|UNREAD|STARRED|IMPORTANT|SENT|DRAFT|SPAM|TRASH|CATEGORY_[A-Z]+)$/.test(v)) return v
+  if (/^Label_/.test(v)) return v
+  try {
+    const res = await gmail.users.labels.list({ userId: 'me' })
+    const hit = (res.data.labels || []).find((l: any) => l.name === v)
+      || (res.data.labels || []).find((l: any) => String(l.name || '').toLowerCase() === v.toLowerCase())
+    if (hit?.id) return hit.id
+  } catch {}
+  return v
 }
