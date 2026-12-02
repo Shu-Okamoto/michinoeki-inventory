@@ -7,7 +7,7 @@ interface Item { product: string; qty: number }
 interface Applied { product: string; qty: number; unallocated: number; allocations: any[] }
 interface MailImport {
   messageId: string; date: string; seller: string; subject: string; fromAddr: string; body: string
-  parsed: Item[]; applied: Applied[]; status: 'applied' | 'partial' | 'failed'; error?: string; createdAt?: string
+  parsed: Item[]; applied: Applied[]; status: 'applied' | 'partial' | 'failed' | 'superseded'; error?: string; createdAt?: string
 }
 interface Settings {
   autoImport?: boolean; labelId?: string; labelName?: string
@@ -19,6 +19,7 @@ const STATUS: Record<string, { label: string; color: string }> = {
   applied: { label: '取込済', color: '#16a34a' },
   partial: { label: '一部のみ', color: '#d97706' },
   failed: { label: '失敗', color: '#dc2626' },
+  superseded: { label: '後のメールで置き換え', color: '#6b7280' },
 }
 
 export default function MailImportPage() {
@@ -131,6 +132,8 @@ export default function MailImportPage() {
           店舗から届く販売数のメールを読み取り、取引の販売数へ自動で反映します。
           定期実行は1日1回（19:10頃）です。すぐに反映したいときは「今すぐ取り込む」を押してください。
           読み違いがあった場合は、下の履歴から数量を直せます（いったん取り消して入れ直します）。
+          読み取れなかったメールも「手で入力して反映する」で登録できます。
+          同じ日に同じ店舗から複数届いた場合は、一番遅い時間のメールだけを採用します。
         </p>
 
         {!hasApiKey && (
@@ -406,7 +409,9 @@ export default function MailImportPage() {
                     </>
                   ) : (
                     <>
-                      <button onClick={() => startEdit(rec)} style={btnGhost}>読み取りを修正する</button>
+                      <button onClick={() => startEdit(rec)} style={btnGhost}>
+                        {rec.status === 'failed' ? '手で入力して反映する' : '読み取りを修正する'}
+                      </button>
                       {rec.status === 'failed' && (
                         <button
                           onClick={async () => {

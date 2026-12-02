@@ -19,7 +19,7 @@ export interface MailImport {
   body: string
   parsed: Array<{ product: string; qty: number }>
   applied: Array<{ product: string; qty: number; unallocated: number; allocations: SalesAllocation[] }>
-  status: 'applied' | 'partial' | 'failed'
+  status: 'applied' | 'partial' | 'failed' | 'superseded'
   error?: string
   createdAt?: string
 }
@@ -103,6 +103,32 @@ export async function applyParsedItems(
   return applied
 }
 
+// 同じ日・同じ販売先で先に取り込んだメールを取り消す。
+// 店舗から1日に複数回メールが来る場合、最後のメールが最新の状態なので、
+// 先のメールの分は戻してから最後のものを入れる（足し算にならないように）。
+export async function supersedeSameDay(
+  org: string, seller: string, date: string, keepMessageId: string,
+): Promise<number> {
+  await initTxTables()
+  const rows = await withRetry(async () => {
+    const sql = getSql()
+    return sql`
+      SELECT * FROM iwkagri_mail_imports
+      WHERE org = ${org} AND seller = ${seller} AND date = ${date}
+        AND message_id <> ${keepMessageId} AND status IN ('applied', 'partial')
+    `
+  })
+  for (const r of rows) {
+    const rec = rowToImport(r)
+    for (const a of rec.applied) await unapplySales(org, a.allocations)
+    await saveImport(org, {
+      ...rec, applied: [], status: 'superseded',
+      error: '同じ日の後のメールで置き換えられました。',
+    })
+  }
+  return rows.length
+}
+
 // 1通のメールを取り込む。既に取り込んだメールは何もしない（二重計上の防止）。
 export async function importMail(
   org: string,
@@ -144,6 +170,9 @@ export async function importMail(
     await saveImport(org, rec)
     return { skipped: false, record: rec }
   }
+
+  // 同じ日・同じ販売先で先に取り込んだ分は取り消してから入れ直す
+  await supersedeSameDay(org, seller, date, mail.messageId)
 
   rec.applied = await applyParsedItems(org, seller, date, rec.parsed)
   const leftover = rec.applied.reduce((a, x) => a + x.unallocated, 0)

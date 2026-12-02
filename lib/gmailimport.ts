@@ -29,7 +29,7 @@ export interface ImportRunResult {
   reason?: string
   note?: string
   scopes?: string[]
-  summary?: { imported: number; skipped: number; failed: number; ignored?: number }
+  summary?: { imported: number; skipped: number; failed: number; ignored?: number; superseded?: number }
   query?: { labelId: string; labelName?: string; days: number; found: number }
   unknownSenders?: Array<{ addr: string; subject: string }>
   results?: Array<{ messageId: string; subject: string; seller?: string; status?: string; error?: string }>
@@ -229,6 +229,10 @@ export async function runGmailImport(opts: { ignoreDisabled?: boolean; max?: num
   const unknownSenders = new Map<string, string>()   // アドレス → 件名の例
   let imported = 0, skipped = 0, failed = 0, markFailed = 0, ignored = 0
 
+  // まず中身を取り、販売先と売上日を決める
+  interface Mail { id: string; subject: string; fromAddr: string; body: string; seller: string; date: string; ts: number }
+  const mails: Mail[] = []
+
   for (const m of messages) {
     if (!m.id) continue
     const detail = await gmail.users.messages.get({ userId: 'me', id: m.id })
@@ -247,17 +251,39 @@ export async function runGmailImport(opts: { ignoreDisabled?: boolean; max?: num
       continue
     }
 
-    const body = extractBody(detail.data.payload)
-
     // メールの受信日を売上日に使う（取得できなければ当日）。日本時間で判定する。
     const ts = Number(detail.data.internalDate)
     const date = Number.isFinite(ts) && ts > 0
       ? new Date(ts + 9 * 3600 * 1000).toISOString().slice(0, 10)
       : new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10)
 
+    mails.push({
+      id: m.id, subject, fromAddr,
+      body: extractBody(detail.data.payload),
+      seller: resolveSeller(fromAddr), date,
+      ts: Number.isFinite(ts) ? ts : 0,
+    })
+  }
+
+  // 同じ日・同じ販売先のメールが複数あれば、一番遅い時間のものだけを採用する。
+  // 店舗は1日に何度か送ってくることがあり、最後のものが最新の状態になる。
+  const latest = new Map<string, Mail>()
+  let superseded = 0
+  for (const mail of mails) {
+    const key = `${mail.seller}\u0000${mail.date}`
+    const cur = latest.get(key)
+    if (!cur) { latest.set(key, mail); continue }
+    superseded++
+    if (mail.ts > cur.ts) latest.set(key, mail)
+  }
+
+  for (const mail of Array.from(latest.values())) {
+    const m = { id: mail.id }
+    const { subject, fromAddr, body, date } = mail
+
     const r = await importMail(
-      ORG, { messageId: m.id, subject, fromAddr, body },
-      parseWithClaude, (f) => resolveSeller(f), date,
+      ORG, { messageId: mail.id, subject, fromAddr, body },
+      parseWithClaude, () => mail.seller, date,
     )
     if (r.skipped) { skipped++; continue }
     if (r.record?.status === 'failed') failed++; else imported++
@@ -302,6 +328,9 @@ export async function runGmailImport(opts: { ignoreDisabled?: boolean; max?: num
       + 'Gmailはラベルを付けても受信トレイから外れないため、これはほぼすべてのメールが対象になります。'
       + '店舗からのメール用のラベルを作って指定し、「設定を保存」を押してください。')
   }
+  if (superseded > 0) {
+    notes.push(`同じ日に同じ送信元から複数届いていた ${superseded} 通は、一番遅い時間のものだけを採用しました。`)
+  }
   if (found === 0) {
     notes.push(`対象フォルダに直近${days}日のメールが見つかりませんでした。`
       + 'フォルダの指定（ラベル）と、さかのぼる日数をご確認ください。')
@@ -310,7 +339,7 @@ export async function runGmailImport(opts: { ignoreDisabled?: boolean; max?: num
   return {
     ran: true,
     query: { labelId, labelName: gs.labelName, days, found },
-    summary: { imported, skipped, failed, ignored },
+    summary: { imported, skipped, failed, ignored, superseded },
     results, scopes: scopes || undefined,
     note: notes.length ? notes.join('\n') : undefined,
     unknownSenders: Array.from(unknownSenders, ([addr, subject]) => ({ addr, subject })),
