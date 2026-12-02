@@ -4,7 +4,7 @@ import { kvGet, kvSet } from '@/lib/db'
 import { ORG, hasOperationalAccess, resolveRoleByEmail } from '@/lib/users'
 import { authOptions } from '@/lib/auth'
 import { listMailImports, getMailImport, correctMailImport, deleteFailedImports } from '@/lib/mailimport'
-import { runGmailImport, tokenScopes, type GmailSettings } from '@/lib/gmailimport'
+import { runGmailImport, tokenScopes, listGmailLabels, type GmailSettings } from '@/lib/gmailimport'
 import { initTxTables } from '@/lib/transactions'
 
 // メール自動取込の設定・履歴・誤読修正。
@@ -133,6 +133,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, run: r, settings: publicSettings(settings) })
     } catch (e: any) {
       return NextResponse.json({ error: e?.message || '取り込みに失敗しました' }, { status: 500 })
+    }
+  }
+
+  // Gmailのラベル（フォルダ）一覧。画面で選べるようにするため。
+  if (action === 'labels') {
+    try {
+      return NextResponse.json({ ok: true, labels: await listGmailLabels() })
+    } catch (e: any) {
+      return NextResponse.json({ error: e?.message || 'ラベル一覧を取得できませんでした' }, { status: 400 })
     }
   }
 

@@ -35,6 +35,7 @@ export default function MailImportPage() {
   const [scopes, setScopes] = useState<string[] | null>(null)
   const [unknown, setUnknown] = useState<Array<{ addr: string; subject: string }>>([])
   const [hasApiKey, setHasApiKey] = useState(true)
+  const [labels, setLabels] = useState<Array<{ id: string; name: string; system: boolean }> | null>(null)
 
   const load = async () => {
     setLoading(true)
@@ -183,8 +184,32 @@ export default function MailImportPage() {
             )}
           </div>
 
-          <label style={lbl}>対象ラベルID（空欄なら受信トレイ）</label>
-          <input value={labelId} onChange={e => setLabelId(e.target.value)} placeholder="INBOX" style={inp} />
+          <label style={lbl}>対象フォルダ（Gmailのラベル。空欄なら受信トレイ）</label>
+          {labels ? (
+            <select value={labelId} onChange={e => setLabelId(e.target.value)} style={inp}>
+              <option value="">受信トレイ（すべて）</option>
+              {labels.map(l => (
+                <option key={l.id} value={l.id}>{l.name}{l.system ? '（標準）' : ''}</option>
+              ))}
+            </select>
+          ) : (
+            <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
+              <input value={labelId} onChange={e => setLabelId(e.target.value)} placeholder="空欄＝受信トレイ / ラベル名でも可" style={{ ...inp, flex: 1 }} />
+              <button
+                onClick={async () => {
+                  const j = await post({ action: 'labels' })
+                  if (j) setLabels(j.labels || [])
+                }}
+                style={{ ...btnGhost, whiteSpace: 'nowrap' }}
+              >
+                一覧から選ぶ
+              </button>
+            </div>
+          )}
+          <p style={{ fontSize: 12, color: '#666', margin: '4px 0 0' }}>
+            ラベル名をそのまま書いても構いません（IDに読み替えます）。
+            Gmailでフィルタを作り、店舗からのメールに専用ラベルを付けておくと確実です。
+          </p>
 
           <label style={lbl}>販売先が特定できないときの既定の販売先</label>
           <input value={defaultSeller} onChange={e => setDefaultSeller(e.target.value)} placeholder="（空欄なら取り込まない）" style={inp} />
