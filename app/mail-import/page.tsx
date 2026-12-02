@@ -34,6 +34,7 @@ export default function MailImportPage() {
   const [running, setRunning] = useState(false)
   const [scopes, setScopes] = useState<string[] | null>(null)
   const [unknown, setUnknown] = useState<Array<{ addr: string; subject: string }>>([])
+  const [hasApiKey, setHasApiKey] = useState(true)
 
   const load = async () => {
     setLoading(true)
@@ -42,6 +43,7 @@ export default function MailImportPage() {
       const j = await r.json()
       setSettings(j.settings || {})
       setImports(j.imports || [])
+      setHasApiKey(j.hasApiKey !== false)
       setDefaultSeller(j.settings?.defaultSeller || '')
       setLabelId(j.settings?.labelId || '')
       setMapText(Object.entries(j.settings?.sellerByEmail || {}).map(([k, v]) => `${k} = ${v}`).join('\n'))
@@ -124,6 +126,14 @@ export default function MailImportPage() {
           定期実行は1日1回（19:10頃）です。すぐに反映したいときは「今すぐ取り込む」を押してください。
           読み違いがあった場合は、下の履歴から数量を直せます（いったん取り消して入れ直します）。
         </p>
+
+        {!hasApiKey && (
+          <div style={{ background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 8, padding: 10, marginBottom: 14, fontSize: 13, lineHeight: 1.7 }}>
+            ⚠️ <b>ANTHROPIC_API_KEY が未設定です。</b>
+            いまは「商品名 数量」のような素直な書式しか読み取れません（商品マスタにある名前と一致する行のみ）。
+            Vercelの環境変数に <code>ANTHROPIC_API_KEY</code> を設定すると、文章まじりのメールでも読み取れるようになります。
+          </div>
+        )}
 
         {msg && (
           <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 8, padding: 10, marginBottom: 14, fontSize: 13, whiteSpace: 'pre-wrap' }}>

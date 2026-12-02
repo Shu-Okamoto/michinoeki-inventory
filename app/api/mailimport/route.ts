@@ -33,7 +33,11 @@ export async function GET() {
   await initTxTables()
   const settings: GmailSettings = (await kvGet(ORG, 'gmail_settings')) || {}
   const imports = await listMailImports(ORG, 100)
-  return NextResponse.json({ settings: publicSettings(settings), imports })
+  return NextResponse.json({
+    settings: publicSettings(settings),
+    imports,
+    hasApiKey: !!process.env.ANTHROPIC_API_KEY,
+  })
 }
 
 export async function POST(req: NextRequest) {

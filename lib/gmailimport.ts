@@ -73,10 +73,45 @@ function extractBody(payload: any): string {
   return ''
 }
 
+// APIキーがないときの控え。「商品名 数量」程度の素直な書式だけを読む。
+// 商品マスタにある名前と一致（または含む）行だけを拾い、関係のない行は捨てる。
+function localParse(text: string, products: string[]): Array<{ product: string; qty: number }> {
+  const out: Array<{ product: string; qty: number }> = []
+  const patterns = [
+    /^[・\-\*\s]*(.+?)[　\s：:]+(\d+(?:\.\d+)?)\s*(?:個|パック|袋|点|本|kg|KG|ｋｇ|ＫＧ)?\s*$/,
+    /^[・\-\*\s]*(.+?)\s*[×x]\s*(\d+(?:\.\d+)?)\s*$/,
+  ]
+  for (let line of text.split('\n')) {
+    line = line.trim()
+    if (!line) continue
+    for (const pat of patterns) {
+      const m = line.match(pat)
+      if (!m) continue
+      const raw = m[1].replace(/^[・\-\*\s]+/, '').trim()
+      const qty = Number(m[2])
+      if (!raw || !(qty > 0)) break
+      // 商品マスタと突き合わせる（マスタに無いものは拾わない）
+      const hit = products.find(p => p === raw) || products.find(p => raw.includes(p))
+      if (hit) out.push({ product: hit, qty })
+      break
+    }
+  }
+  return out
+}
+
 // 本文から商品と販売数を読み取る。商品マスタの名称に寄せて解釈させる。
+// APIキーがなければ正規表現での読み取りに切り替える（精度は落ちる）。
 async function parseWithClaude(body: string, products: string[]): Promise<Array<{ product: string; qty: number }>> {
   const apiKey = process.env.ANTHROPIC_API_KEY
-  if (!apiKey) throw new Error('ANTHROPIC_API_KEY が未設定です')
+  if (!apiKey) {
+    const local = localParse(body, products)
+    if (local.length === 0) {
+      throw new Error('本文から商品と販売数を読み取れませんでした'
+        + '（ANTHROPIC_API_KEY が未設定のため、簡易な読み取りのみ行っています。'
+        + 'Vercelの環境変数に ANTHROPIC_API_KEY を設定すると精度が上がります）')
+    }
+    return local
+  }
   const { default: Anthropic } = await import('@anthropic-ai/sdk')
   const anthropic = new Anthropic({ apiKey })
   const list = products.length ? products.join('、') : '（商品マスタ未登録）'
