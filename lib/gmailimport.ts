@@ -25,8 +25,30 @@ export interface GmailSettings {
 export interface ImportRunResult {
   ran: boolean
   reason?: string
+  note?: string
+  scopes?: string[]
   summary?: { imported: number; skipped: number; failed: number }
   results?: Array<{ messageId: string; subject: string; seller?: string; status?: string; error?: string }>
+}
+
+// Gmail APIの「権限が足りない」エラーかどうか
+function isPermissionError(e: any): boolean {
+  const code = e?.code || e?.response?.status
+  const msg = String(e?.message || '')
+  return code === 403 || /insufficient permission|insufficientPermissions|ACCESS_TOKEN_SCOPE/i.test(msg)
+}
+
+// 保存したトークンに実際に付いている権限の一覧。調べられなければ null。
+async function grantedScopes(auth: any): Promise<string[] | null> {
+  try {
+    const t = await auth.getAccessToken()
+    const token = typeof t === 'string' ? t : t?.token
+    if (!token) return null
+    const info = await auth.getTokenInfo(token)
+    return info?.scopes || null
+  } catch {
+    return null
+  }
 }
 
 function decodeBody(raw: string): string {
@@ -97,14 +119,49 @@ export async function runGmailImport(opts: { ignoreDisabled?: boolean; max?: num
   const resolveSeller = makeResolver(gs)
   const auth = new google.auth.OAuth2(process.env.GOOGLE_CLIENT_ID, process.env.GOOGLE_CLIENT_SECRET)
   auth.setCredentials({ refresh_token: gs.refreshToken })
+
+  // 保存したトークンに実際に付いている権限を調べる。
+  // Gmailの権限は同意画面で個別に外せるため、「Insufficient Permission」の
+  // 原因を画面で確かめられるようにしておく。
+  const scopes = await grantedScopes(auth)
+  const canRead = scopes === null || scopes.some(s => s.endsWith('/gmail.readonly') || s.endsWith('/gmail.modify'))
+  const canModify = scopes === null || scopes.some(s => s.endsWith('/gmail.modify'))
+
+  if (scopes && !canRead) {
+    return {
+      ran: false, scopes,
+      reason: 'Gmailを読み取る権限が付いていません（Insufficient Permission）。'
+        + 'いったんログアウトし、Googleで再度ログインする際に Gmail の確認項目すべてにチェックを入れて許可してください。',
+    }
+  }
+
   const gmail = google.gmail({ version: 'v1', auth })
 
   const labelIds = [gs.labelId || 'INBOX', 'UNREAD']
-  const list = await gmail.users.messages.list({ userId: 'me', labelIds, maxResults: opts.max || 25 })
-  const messages = list.data.messages || []
+  let messages: Array<{ id?: string | null }> = []
+  try {
+    const list = await gmail.users.messages.list({ userId: 'me', labelIds, maxResults: opts.max || 25 })
+    messages = list.data.messages || []
+  } catch (e: any) {
+    if (isPermissionError(e)) {
+      return {
+        ran: false, scopes: scopes || undefined,
+        reason: 'Gmailの読み取りを拒否されました（Insufficient Permission）。'
+          + 'いったんログアウトし、Googleで再度ログインする際に Gmail の確認項目すべてにチェックを入れて許可してください。',
+      }
+    }
+    if (/invalid_grant/i.test(String(e?.message || ''))) {
+      return {
+        ran: false,
+        reason: '保存したGoogleのトークンが無効になっています（パスワード変更やアクセス取り消しなど）。'
+          + 'Googleでログインし直し、設定で「有効にする」を押してトークンを入れ直してください。',
+      }
+    }
+    throw e
+  }
 
   const results: ImportRunResult['results'] = []
-  let imported = 0, skipped = 0, failed = 0
+  let imported = 0, skipped = 0, failed = 0, markFailed = 0
 
   for (const m of messages) {
     if (!m.id) continue
@@ -130,10 +187,25 @@ export async function runGmailImport(opts: { ignoreDisabled?: boolean; max?: num
 
     // 取り込めたメールは既読にして次回の対象から外す。
     // 失敗したメールは未読のまま残し、設定を直したあと再試行できるようにする。
-    if (r.record?.status !== 'failed') {
-      await gmail.users.messages.modify({ userId: 'me', id: m.id, requestBody: { removeLabelIds: ['UNREAD'] } })
+    // 既読にできなくても取込自体は成立している（同じメールは取込ログで
+    // 二度反映されない）ので、ここでの失敗で全体を止めない。
+    if (r.record?.status !== 'failed' && canModify) {
+      try {
+        await gmail.users.messages.modify({ userId: 'me', id: m.id, requestBody: { removeLabelIds: ['UNREAD'] } })
+      } catch (e: any) {
+        markFailed++
+        if (!isPermissionError(e)) throw e
+      }
+    } else if (r.record?.status !== 'failed' && !canModify) {
+      markFailed++
     }
   }
 
-  return { ran: true, summary: { imported, skipped, failed }, results }
+  const note = markFailed > 0
+    ? `${markFailed} 件のメールを既読にできませんでした（メールを変更する権限がありません）。`
+      + '取込自体は完了しており、同じメールが二重に反映されることはありません。'
+      + 'メールを既読にしたい場合は、ログアウトして Googleで再度ログインする際に Gmail の確認項目すべてにチェックを入れて許可してください。'
+    : undefined
+
+  return { ran: true, summary: { imported, skipped, failed }, results, scopes: scopes || undefined, note }
 }

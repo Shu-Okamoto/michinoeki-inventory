@@ -32,6 +32,7 @@ export default function MailImportPage() {
   const [defaultSeller, setDefaultSeller] = useState('')
   const [labelId, setLabelId] = useState('')
   const [running, setRunning] = useState(false)
+  const [scopes, setScopes] = useState<string[] | null>(null)
 
   const load = async () => {
     setLoading(true)
@@ -85,9 +86,11 @@ export default function MailImportPage() {
     setRunning(false)
     if (j) {
       const s = j.run?.summary
-      setMsg(j.run?.ran
+      const base = j.run?.ran
         ? `取り込みが終わりました（新規 ${s?.imported ?? 0} 件 / 既に取込済 ${s?.skipped ?? 0} 件 / 失敗 ${s?.failed ?? 0} 件）`
-        : `取り込みを実行できませんでした: ${j.run?.reason || '原因不明'}`)
+        : `取り込みを実行できませんでした: ${j.run?.reason || '原因不明'}`
+      setMsg(j.run?.note ? `${base}\n${j.run.note}` : base)
+      setScopes(j.run?.scopes || null)
       if (j.settings) setSettings(j.settings)
       load()
     }
@@ -115,8 +118,21 @@ export default function MailImportPage() {
         </p>
 
         {msg && (
-          <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 8, padding: 10, marginBottom: 14, fontSize: 13 }}>
+          <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 8, padding: 10, marginBottom: 14, fontSize: 13, whiteSpace: 'pre-wrap' }}>
             {msg} <button onClick={() => setMsg('')} style={{ float: 'right', border: 'none', background: 'none', cursor: 'pointer' }}>✕</button>
+          </div>
+        )}
+
+        {/* 「Insufficient Permission」の原因を確かめられるようにする */}
+        {scopes && (
+          <div style={{ background: '#f9fafb', border: '1px solid #e5e7eb', borderRadius: 8, padding: 10, marginBottom: 14, fontSize: 12 }}>
+            <div style={{ fontWeight: 700, marginBottom: 4 }}>保存したトークンに付いている権限</div>
+            <div>メールを読む（gmail.readonly / gmail.modify）：{scopes.some(x => /gmail\.(readonly|modify)$/.test(x)) ? '✅ あり' : '❌ なし'}</div>
+            <div>メールを既読にする（gmail.modify）：{scopes.some(x => /gmail\.modify$/.test(x)) ? '✅ あり' : '❌ なし'}</div>
+            <details style={{ marginTop: 6 }}>
+              <summary style={{ cursor: 'pointer', color: '#666' }}>権限の一覧を見る</summary>
+              <ul style={{ margin: '6px 0 0 18px' }}>{scopes.map(x => <li key={x}>{x}</li>)}</ul>
+            </details>
           </div>
         )}
 
