@@ -12,7 +12,7 @@ interface MailImport {
 interface Settings {
   autoImport?: boolean; labelId?: string; labelName?: string
   defaultSeller?: string; sellerByEmail?: Record<string, string>
-  ignoreSenders?: string[]; hasRefreshToken?: boolean; lastRunAt?: string; updatedAt?: string; updatedBy?: string
+  days?: number; ignoreSenders?: string[]; hasRefreshToken?: boolean; lastRunAt?: string; updatedAt?: string; updatedBy?: string
 }
 
 const STATUS: Record<string, { label: string; color: string }> = {
@@ -31,6 +31,7 @@ export default function MailImportPage() {
   const [mapText, setMapText] = useState('')
   const [defaultSeller, setDefaultSeller] = useState('')
   const [labelId, setLabelId] = useState('')
+  const [days, setDays] = useState('14')
   const [running, setRunning] = useState(false)
   const [scopes, setScopes] = useState<string[] | null>(null)
   const [unknown, setUnknown] = useState<Array<{ addr: string; subject: string }>>([])
@@ -47,6 +48,7 @@ export default function MailImportPage() {
       setHasApiKey(j.hasApiKey !== false)
       setDefaultSeller(j.settings?.defaultSeller || '')
       setLabelId(j.settings?.labelId || '')
+      setDays(String(j.settings?.days || 14))
       setMapText(Object.entries(j.settings?.sellerByEmail || {}).map(([k, v]) => `${k} = ${v}`).join('\n'))
     } else {
       setMsg('読み込みに失敗しました（権限がない可能性があります）')
@@ -79,7 +81,8 @@ export default function MailImportPage() {
         if (k && v) sellerByEmail[k] = v
       }
     })
-    const j = await post({ action: 'save_settings', sellerByEmail, defaultSeller, labelId })
+    const labelName = labels?.find(l => l.id === labelId)?.name
+    const j = await post({ action: 'save_settings', sellerByEmail, defaultSeller, labelId, labelName, days: Number(days) || 14 })
     if (j) { setMsg('設定を保存しました'); setSettings(j.settings) }
   }
 
@@ -99,7 +102,9 @@ export default function MailImportPage() {
         ? `取り込みが終わりました（新規 ${s?.imported ?? 0} 件 / 反映済みのため対象外 ${s?.skipped ?? 0} 件 / 失敗 ${s?.failed ?? 0} 件`
           + (s?.ignored ? ` / 対象外 ${s.ignored} 件` : '') + '）'
         : `取り込みを実行できませんでした: ${j.run?.reason || '原因不明'}`
-      setMsg(j.run?.note ? `${base}\n${j.run.note}` : base)
+      const q = j.run?.query
+      const where = q ? `対象: ${q.labelName || q.labelId}（直近${q.days}日、${q.found}通）\n` : ''
+      setMsg(where + (j.run?.note ? `${base}\n${j.run.note}` : base))
       setScopes(j.run?.scopes || null)
       setUnknown(j.run?.unknownSenders || [])
       if (j.settings) setSettings(j.settings)
@@ -206,10 +211,15 @@ export default function MailImportPage() {
               </button>
             </div>
           )}
-          <p style={{ fontSize: 12, color: '#666', margin: '4px 0 0' }}>
-            ラベル名をそのまま書いても構いません（IDに読み替えます）。
-            Gmailでフィルタを作り、店舗からのメールに専用ラベルを付けておくと確実です。
+          <p style={{ fontSize: 12, color: '#666', margin: '4px 0 0', lineHeight: 1.7 }}>
+            ラベル名をそのまま書いても構いません（IDに読み替えます）。選んだあとは<b>「設定を保存」</b>を押してください。<br />
+            <b>空欄だと受信トレイ全体が対象です。</b>Gmailはラベルを付けてもメールが受信トレイから外れないため、
+            受信トレイを対象にするとほぼすべてのメールを見ることになります。
+            店舗からのメール用のラベルを作って指定するのが確実です。
           </p>
+
+          <label style={lbl}>さかのぼる日数（この日数より古いメールは見ません）</label>
+          <input type="number" min="1" max="90" value={days} onChange={e => setDays(e.target.value)} style={inp} />
 
           <label style={lbl}>販売先が特定できないときの既定の販売先</label>
           <input value={defaultSeller} onChange={e => setDefaultSeller(e.target.value)} placeholder="（空欄なら取り込まない）" style={inp} />
