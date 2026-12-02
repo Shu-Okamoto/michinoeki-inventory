@@ -225,6 +225,11 @@ export async function runGmailImport(opts: { ignoreDisabled?: boolean; max?: num
       + '取込自体は完了しており、同じメールが二重に反映されることはありません。'
       + 'メールを既読にしたい場合は、ログアウトして Googleで再度ログインする際に Gmail の確認項目すべてにチェックを入れて許可してください。')
   }
+  if (failed > 0) {
+    // 失敗の理由をまとめて知らせる（履歴を開かなくても見当がつくように）
+    const reasons = Array.from(new Set(results.filter(r => r.status === 'failed').map(r => r.error || '原因不明')))
+    notes.push(`失敗 ${failed} 件の理由: ` + reasons.join(' / '))
+  }
   if (ignored > 0) {
     notes.push(
       `${ignored} 件は販売先が分からないため、手を付けませんでした。`

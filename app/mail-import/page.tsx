@@ -93,7 +93,7 @@ export default function MailImportPage() {
     if (j) {
       const s = j.run?.summary
       const base = j.run?.ran
-        ? `取り込みが終わりました（新規 ${s?.imported ?? 0} 件 / 既に取込済 ${s?.skipped ?? 0} 件 / 失敗 ${s?.failed ?? 0} 件`
+        ? `取り込みが終わりました（新規 ${s?.imported ?? 0} 件 / 反映済みのため対象外 ${s?.skipped ?? 0} 件 / 失敗 ${s?.failed ?? 0} 件`
           + (s?.ignored ? ` / 対象外 ${s.ignored} 件` : '') + '）'
         : `取り込みを実行できませんでした: ${j.run?.reason || '原因不明'}`
       setMsg(j.run?.note ? `${base}\n${j.run.note}` : base)
