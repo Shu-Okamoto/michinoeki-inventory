@@ -56,7 +56,12 @@ export default function MailImportPage() {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
     })
     const j = await r.json().catch(() => ({}))
-    if (!r.ok) { setMsg(j.error || '操作に失敗しました'); return null }
+    if (!r.ok) {
+      setMsg(j.error || '操作に失敗しました')
+      if (j.scopes) setScopes(j.scopes)
+      return null
+    }
+    if (j.scopes) setScopes(j.scopes)
     return j
   }
 

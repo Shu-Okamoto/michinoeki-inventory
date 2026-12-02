@@ -209,3 +209,12 @@ export async function runGmailImport(opts: { ignoreDisabled?: boolean; max?: num
 
   return { ran: true, summary: { imported, skipped, failed }, results, scopes: scopes || undefined, note }
 }
+
+// リフレッシュトークンに付いている権限の一覧。調べられなければ null。
+// 「有効にする」ときに、Gmailの権限がないトークンを保存しないための確認に使う。
+export async function tokenScopes(refreshToken?: string): Promise<string[] | null> {
+  if (!refreshToken) return null
+  const auth = new google.auth.OAuth2(process.env.GOOGLE_CLIENT_ID, process.env.GOOGLE_CLIENT_SECRET)
+  auth.setCredentials({ refresh_token: refreshToken })
+  return grantedScopes(auth)
+}

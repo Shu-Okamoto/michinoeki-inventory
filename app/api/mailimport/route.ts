@@ -4,7 +4,7 @@ import { kvGet, kvSet } from '@/lib/db'
 import { ORG, hasOperationalAccess, resolveRoleByEmail } from '@/lib/users'
 import { authOptions } from '@/lib/auth'
 import { listMailImports, getMailImport, correctMailImport } from '@/lib/mailimport'
-import { runGmailImport, type GmailSettings } from '@/lib/gmailimport'
+import { runGmailImport, tokenScopes, type GmailSettings } from '@/lib/gmailimport'
 import { initTxTables } from '@/lib/transactions'
 
 // メール自動取込の設定・履歴・誤読修正。
@@ -69,13 +69,27 @@ export async function POST(req: NextRequest) {
         error: 'Googleのリフレッシュトークンが取得できませんでした。いったんログアウトし、Googleアカウントで再度ログインし直してから有効にしてください。',
       }, { status: 400 })
     }
+    // 保存する前に、そのトークンにGmailの権限が付いているか確かめる。
+    // ログインセッションはCookieに残り続けるため、Gmailの権限を追加する前の
+    // 古いログインのままだと権限なしのトークンを保存してしまう。
+    const use = token || cur.refreshToken
+    const scopes = await tokenScopes(use)
+    if (scopes && !scopes.some(s => /gmail\.(readonly|modify)$/.test(s))) {
+      return NextResponse.json({
+        error: 'いまのログインにはGmailの権限が付いていません（取得できた権限: '
+          + scopes.join(', ')
+          + '）。いったんログアウトし、Googleアカウントでログインし直して、同意画面で Gmail の確認項目すべてにチェックを入れてから、もう一度「有効にする」を押してください。',
+        scopes,
+      }, { status: 400 })
+    }
+
     const next: GmailSettings = {
       ...cur, autoImport: true,
-      refreshToken: token || cur.refreshToken,
+      refreshToken: use,
       updatedAt: new Date().toISOString(), updatedBy: who,
     }
     await kvSet(ORG, 'gmail_settings', next)
-    return NextResponse.json({ ok: true, settings: publicSettings(next) })
+    return NextResponse.json({ ok: true, settings: publicSettings(next), scopes: scopes || undefined })
   }
 
   if (action === 'disable') {
