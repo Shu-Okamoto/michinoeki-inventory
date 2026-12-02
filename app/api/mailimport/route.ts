@@ -58,6 +58,7 @@ export async function POST(req: NextRequest) {
       defaultSeller: body.defaultSeller ?? cur.defaultSeller,
       sellerByEmail: body.sellerByEmail ?? cur.sellerByEmail,
       ignoreSenders: body.ignoreSenders ?? cur.ignoreSenders,
+      days: body.days ?? cur.days,
       updatedAt: new Date().toISOString(),
       updatedBy: who,
     }

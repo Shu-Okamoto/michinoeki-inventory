@@ -17,6 +17,7 @@ export interface GmailSettings {
   defaultSeller?: string
   sellerByEmail?: Record<string, string>
   ignoreSenders?: string[]        // 以後、未登録一覧に出さない送信元
+  days?: number                   // 何日分さかのぼって見るか（既定14日）
   refreshToken?: string
   lastRunAt?: string
   updatedAt?: string
@@ -29,6 +30,7 @@ export interface ImportRunResult {
   note?: string
   scopes?: string[]
   summary?: { imported: number; skipped: number; failed: number; ignored?: number }
+  query?: { labelId: string; labelName?: string; days: number; found: number }
   unknownSenders?: Array<{ addr: string; subject: string }>
   results?: Array<{ messageId: string; subject: string; seller?: string; status?: string; error?: string }>
 }
@@ -181,11 +183,29 @@ export async function runGmailImport(opts: { ignoreDisabled?: boolean; max?: num
 
   // 設定にラベル名が入っていてもIDへ読み替える
   const labelId = await resolveLabelId(gmail, gs.labelId)
-  const labelIds = [labelId, 'UNREAD']
+  if (!labelId) {
+    return {
+      ran: false,
+      reason: `対象フォルダ「${gs.labelId}」が Gmail に見つかりませんでした。`
+        + '「一覧から選ぶ」で選び直して保存してください。',
+    }
+  }
+
+  // 未読だけを対象にすると、人が先に開いたメールや、以前の実行で既読に
+  // したメールを拾えない。既読・未読に頼らず、直近の期間で絞って取りに行き、
+  // 二重計上は取込ログで防ぐ（反映済みのメールは飛ばす）。
+  const days = Number(gs.days) > 0 ? Number(gs.days) : 14
   let messages: Array<{ id?: string | null }> = []
+  let found = 0
   try {
-    const list = await gmail.users.messages.list({ userId: 'me', labelIds, maxResults: opts.max || 25 })
+    const list = await gmail.users.messages.list({
+      userId: 'me',
+      labelIds: [labelId],
+      q: `newer_than:${days}d`,
+      maxResults: opts.max || 50,
+    })
     messages = list.data.messages || []
+    found = messages.length
   } catch (e: any) {
     if (isPermissionError(e)) {
       return {
@@ -277,8 +297,19 @@ export async function runGmailImport(opts: { ignoreDisabled?: boolean; max?: num
       + '店舗からの報告メールであれば、下の「送信元メールアドレス → 販売先」に登録してから、もう一度取り込んでください。')
   }
 
+  if (labelId === 'INBOX') {
+    notes.push('対象フォルダが未指定のため、受信トレイ全体を見ています。'
+      + 'Gmailはラベルを付けても受信トレイから外れないため、これはほぼすべてのメールが対象になります。'
+      + '店舗からのメール用のラベルを作って指定し、「設定を保存」を押してください。')
+  }
+  if (found === 0) {
+    notes.push(`対象フォルダに直近${days}日のメールが見つかりませんでした。`
+      + 'フォルダの指定（ラベル）と、さかのぼる日数をご確認ください。')
+  }
+
   return {
     ran: true,
+    query: { labelId, labelName: gs.labelName, days, found },
     summary: { imported, skipped, failed, ignored },
     results, scopes: scopes || undefined,
     note: notes.length ? notes.join('\n') : undefined,
@@ -312,7 +343,7 @@ export async function listGmailLabels(): Promise<Array<{ id: string; name: strin
 
 // 設定のラベル欄にラベル名が入っていてもIDへ読み替える。
 // （IDでなければならない、という制約をなくすため）
-export async function resolveLabelId(gmail: any, given?: string): Promise<string> {
+export async function resolveLabelId(gmail: any, given?: string): Promise<string | null> {
   const v = (given || '').trim()
   if (!v) return 'INBOX'
   // システムラベルとラベルIDはそのまま使える
@@ -323,6 +354,9 @@ export async function resolveLabelId(gmail: any, given?: string): Promise<string
     const hit = (res.data.labels || []).find((l: any) => l.name === v)
       || (res.data.labels || []).find((l: any) => String(l.name || '').toLowerCase() === v.toLowerCase())
     if (hit?.id) return hit.id
+    // 指定がIDとしても名前としても見つからない。受信トレイへ落とすと
+    // 「指定したのに全部拾う」ことになるので、見つからないことを知らせる。
+    return null
   } catch {}
   return v
 }
