@@ -27,8 +27,15 @@ export interface ImportRunResult {
   reason?: string
   note?: string
   scopes?: string[]
-  summary?: { imported: number; skipped: number; failed: number }
+  summary?: { imported: number; skipped: number; failed: number; ignored?: number }
+  unknownSenders?: Array<{ addr: string; subject: string }>
   results?: Array<{ messageId: string; subject: string; seller?: string; status?: string; error?: string }>
+}
+
+// 「山田 <a@example.com>」から a@example.com を取り出す
+function bareAddr(from: string): string {
+  const m = from.match(/<([^>]+)>/)
+  return (m ? m[1] : from).trim().toLowerCase()
 }
 
 // Gmail APIの「権限が足りない」エラーかどうか
@@ -97,8 +104,7 @@ async function parseWithClaude(body: string, products: string[]): Promise<Array<
 function makeResolver(gs: GmailSettings) {
   const map: Record<string, string> = gs.sellerByEmail || {}
   return (fromAddr: string): string => {
-    const m = fromAddr.match(/<([^>]+)>/)
-    const addr = (m ? m[1] : fromAddr).trim().toLowerCase()
+    const addr = bareAddr(fromAddr)
     if (map[addr]) return map[addr]
     const domain = addr.split('@')[1] || ''
     return map['@' + domain] || gs.defaultSeller || ''
@@ -161,7 +167,8 @@ export async function runGmailImport(opts: { ignoreDisabled?: boolean; max?: num
   }
 
   const results: ImportRunResult['results'] = []
-  let imported = 0, skipped = 0, failed = 0, markFailed = 0
+  const unknownSenders = new Map<string, string>()   // アドレス → 件名の例
+  let imported = 0, skipped = 0, failed = 0, markFailed = 0, ignored = 0
 
   for (const m of messages) {
     if (!m.id) continue
@@ -169,6 +176,16 @@ export async function runGmailImport(opts: { ignoreDisabled?: boolean; max?: num
     const headers = detail.data.payload?.headers || []
     const subject = headers.find(h => h.name === 'Subject')?.value || '（件名なし）'
     const fromAddr = headers.find(h => h.name === 'From')?.value || ''
+
+    // 販売先が特定できないメールは、店舗からの報告ではない（受信トレイの
+    // ふつうのメール）とみなして手を付けない。本文の解析もしないので、
+    // 関係のないメールが履歴を埋めることも、解析が無駄に走ることもない。
+    if (!resolveSeller(fromAddr)) {
+      ignored++
+      if (unknownSenders.size < 20) unknownSenders.set(bareAddr(fromAddr), subject)
+      continue
+    }
+
     const body = extractBody(detail.data.payload)
 
     // メールの受信日を売上日に使う（取得できなければ当日）。日本時間で判定する。
@@ -201,13 +218,26 @@ export async function runGmailImport(opts: { ignoreDisabled?: boolean; max?: num
     }
   }
 
-  const note = markFailed > 0
-    ? `${markFailed} 件のメールを既読にできませんでした（メールを変更する権限がありません）。`
+  const notes: string[] = []
+  if (markFailed > 0) {
+    notes.push(
+      `${markFailed} 件のメールを既読にできませんでした（メールを変更する権限がありません）。`
       + '取込自体は完了しており、同じメールが二重に反映されることはありません。'
-      + 'メールを既読にしたい場合は、ログアウトして Googleで再度ログインする際に Gmail の確認項目すべてにチェックを入れて許可してください。'
-    : undefined
+      + 'メールを既読にしたい場合は、ログアウトして Googleで再度ログインする際に Gmail の確認項目すべてにチェックを入れて許可してください。')
+  }
+  if (ignored > 0) {
+    notes.push(
+      `${ignored} 件は販売先が分からないため、手を付けませんでした。`
+      + '店舗からの報告メールであれば、下の「送信元メールアドレス → 販売先」に登録してから、もう一度取り込んでください。')
+  }
 
-  return { ran: true, summary: { imported, skipped, failed }, results, scopes: scopes || undefined, note }
+  return {
+    ran: true,
+    summary: { imported, skipped, failed, ignored },
+    results, scopes: scopes || undefined,
+    note: notes.length ? notes.join('\n') : undefined,
+    unknownSenders: Array.from(unknownSenders, ([addr, subject]) => ({ addr, subject })),
+  }
 }
 
 // リフレッシュトークンに付いている権限の一覧。調べられなければ null。

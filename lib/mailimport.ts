@@ -174,3 +174,16 @@ export async function correctMailImport(
   await saveImport(org, rec)
   return rec
 }
+
+// 失敗した取込記録を消す。失敗した記録は販売数を反映していないので、
+// 消しても数量には影響しない（関係のないメールを誤って拾ったときの掃除用）。
+export async function deleteFailedImports(org: string, messageId?: string): Promise<number> {
+  await initTxTables()
+  return withRetry(async () => {
+    const sql = getSql()
+    const r = messageId
+      ? await sql`DELETE FROM iwkagri_mail_imports WHERE org = ${org} AND message_id = ${messageId} AND status = 'failed'`
+      : await sql`DELETE FROM iwkagri_mail_imports WHERE org = ${org} AND status = 'failed'`
+    return r.count || 0
+  })
+}

@@ -33,6 +33,7 @@ export default function MailImportPage() {
   const [labelId, setLabelId] = useState('')
   const [running, setRunning] = useState(false)
   const [scopes, setScopes] = useState<string[] | null>(null)
+  const [unknown, setUnknown] = useState<Array<{ addr: string; subject: string }>>([])
 
   const load = async () => {
     setLoading(true)
@@ -92,10 +93,12 @@ export default function MailImportPage() {
     if (j) {
       const s = j.run?.summary
       const base = j.run?.ran
-        ? `取り込みが終わりました（新規 ${s?.imported ?? 0} 件 / 既に取込済 ${s?.skipped ?? 0} 件 / 失敗 ${s?.failed ?? 0} 件）`
+        ? `取り込みが終わりました（新規 ${s?.imported ?? 0} 件 / 既に取込済 ${s?.skipped ?? 0} 件 / 失敗 ${s?.failed ?? 0} 件`
+          + (s?.ignored ? ` / 対象外 ${s.ignored} 件` : '') + '）'
         : `取り込みを実行できませんでした: ${j.run?.reason || '原因不明'}`
       setMsg(j.run?.note ? `${base}\n${j.run.note}` : base)
       setScopes(j.run?.scopes || null)
+      setUnknown(j.run?.unknownSenders || [])
       if (j.settings) setSettings(j.settings)
       load()
     }
@@ -186,12 +189,52 @@ export default function MailImportPage() {
             「@ドメイン名」だけを書くと、そのドメインから届いたメールすべてに適用されます。
           </p>
 
+          {unknown.length > 0 && (
+            <div style={{ background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 8, padding: 10, marginBottom: 12, fontSize: 12 }}>
+              <div style={{ fontWeight: 700, marginBottom: 6 }}>販売先が未登録の送信元（{unknown.length}件）</div>
+              <p style={{ color: '#666', marginBottom: 8, lineHeight: 1.6 }}>
+                店舗からの報告メールであれば「登録する」を押し、販売先名を入れて保存してください。
+                関係のないメールはそのままで構いません（取り込みません）。
+              </p>
+              {unknown.map(u => (
+                <div key={u.addr} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4, flexWrap: 'wrap' }}>
+                  <code style={{ fontSize: 12 }}>{u.addr}</code>
+                  <span style={{ color: '#666', flex: 1, minWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {u.subject}
+                  </span>
+                  <button
+                    onClick={() => {
+                      if (mapText.includes(u.addr)) return
+                      setMapText(mapText ? `${mapText}\n${u.addr} = ` : `${u.addr} = `)
+                    }}
+                    style={btnGhost}
+                  >
+                    登録する
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
           <button onClick={saveSettings} style={btn}>設定を保存</button>
         </section>
 
         {/* 取込履歴 */}
         <section>
-          <h2 style={{ fontSize: 15, fontWeight: 700, marginBottom: 10 }}>取込履歴</h2>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10, flexWrap: 'wrap' }}>
+            <h2 style={{ fontSize: 15, fontWeight: 700, flex: 1 }}>取込履歴</h2>
+            {imports.some(r => r.status === 'failed') && (
+              <button
+                onClick={async () => {
+                  const j = await post({ action: 'delete_failed' })
+                  if (j) { setMsg(`失敗した記録を ${j.deleted} 件消しました`); load() }
+                }}
+                style={btnGhost}
+              >
+                失敗した記録をまとめて消す
+              </button>
+            )}
+          </div>
           {loading && <p style={{ fontSize: 13, color: '#666' }}>読み込み中…</p>}
           {!loading && imports.length === 0 && <p style={{ fontSize: 13, color: '#666' }}>まだ取り込んだメールはありません。</p>}
 
@@ -277,7 +320,20 @@ export default function MailImportPage() {
                       <button onClick={() => setEditing(null)} style={btnGhost}>やめる</button>
                     </>
                   ) : (
-                    <button onClick={() => startEdit(rec)} style={btnGhost}>読み取りを修正する</button>
+                    <>
+                      <button onClick={() => startEdit(rec)} style={btnGhost}>読み取りを修正する</button>
+                      {rec.status === 'failed' && (
+                        <button
+                          onClick={async () => {
+                            const j = await post({ action: 'delete_failed', messageId: rec.messageId })
+                            if (j) { setMsg('記録を消しました'); load() }
+                          }}
+                          style={btnGhost}
+                        >
+                          この記録を消す
+                        </button>
+                      )}
+                    </>
                   )}
                 </div>
               </div>

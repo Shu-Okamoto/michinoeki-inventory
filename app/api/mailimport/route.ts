@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { kvGet, kvSet } from '@/lib/db'
 import { ORG, hasOperationalAccess, resolveRoleByEmail } from '@/lib/users'
 import { authOptions } from '@/lib/auth'
-import { listMailImports, getMailImport, correctMailImport } from '@/lib/mailimport'
+import { listMailImports, getMailImport, correctMailImport, deleteFailedImports } from '@/lib/mailimport'
 import { runGmailImport, tokenScopes, type GmailSettings } from '@/lib/gmailimport'
 import { initTxTables } from '@/lib/transactions'
 
@@ -129,6 +129,12 @@ export async function POST(req: NextRequest) {
     } catch (e: any) {
       return NextResponse.json({ error: e?.message || '取り込みに失敗しました' }, { status: 500 })
     }
+  }
+
+  // 失敗した記録の掃除（販売数を反映していないので数量に影響しない）
+  if (action === 'delete_failed') {
+    const n = await deleteFailedImports(ORG, body.messageId ? String(body.messageId) : undefined)
+    return NextResponse.json({ ok: true, deleted: n })
   }
 
   if (action === 'get') {
