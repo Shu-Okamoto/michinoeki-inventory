@@ -12,7 +12,7 @@ interface MailImport {
 interface Settings {
   autoImport?: boolean; labelId?: string; labelName?: string
   defaultSeller?: string; sellerByEmail?: Record<string, string>
-  hasRefreshToken?: boolean; lastRunAt?: string; updatedAt?: string; updatedBy?: string
+  ignoreSenders?: string[]; hasRefreshToken?: boolean; lastRunAt?: string; updatedAt?: string; updatedBy?: string
 }
 
 const STATUS: Record<string, { label: string; color: string }> = {
@@ -191,7 +191,10 @@ export default function MailImportPage() {
 
           {unknown.length > 0 && (
             <div style={{ background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 8, padding: 10, marginBottom: 12, fontSize: 12 }}>
-              <div style={{ fontWeight: 700, marginBottom: 6 }}>販売先が未登録の送信元（{unknown.length}件）</div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                <span style={{ fontWeight: 700, flex: 1 }}>販売先が未登録の送信元（{unknown.length}件）</span>
+                <button onClick={() => setUnknown([])} style={btnGhost}>一覧を閉じる</button>
+              </div>
               <p style={{ color: '#666', marginBottom: 8, lineHeight: 1.6 }}>
                 店舗からの報告メールであれば「登録する」を押し、販売先名を入れて保存してください。
                 関係のないメールはそのままで構いません（取り込みません）。
@@ -211,9 +214,46 @@ export default function MailImportPage() {
                   >
                     登録する
                   </button>
+                  <button
+                    onClick={async () => {
+                      const j = await post({ action: 'ignore_sender', addr: u.addr })
+                      if (j) {
+                        setUnknown(unknown.filter(x => x.addr !== u.addr))
+                        if (j.settings) setSettings(j.settings)
+                      }
+                    }}
+                    style={btnGhost}
+                    title="以後この送信元は一覧に出しません"
+                  >
+                    以後無視
+                  </button>
                 </div>
               ))}
             </div>
+          )}
+
+          {!!settings.ignoreSenders?.length && (
+            <details style={{ fontSize: 12, marginBottom: 12 }}>
+              <summary style={{ cursor: 'pointer', color: '#666' }}>
+                無視している送信元（{settings.ignoreSenders.length}件）
+              </summary>
+              <div style={{ marginTop: 6 }}>
+                {settings.ignoreSenders.map(a => (
+                  <div key={a} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+                    <code style={{ flex: 1 }}>{a}</code>
+                    <button
+                      onClick={async () => {
+                        const j = await post({ action: 'ignore_sender', addr: a, undo: true })
+                        if (j?.settings) setSettings(j.settings)
+                      }}
+                      style={btnGhost}
+                    >
+                      無視をやめる
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </details>
           )}
 
           <button onClick={saveSettings} style={btn}>設定を保存</button>

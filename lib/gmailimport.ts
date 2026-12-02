@@ -16,6 +16,7 @@ export interface GmailSettings {
   labelName?: string
   defaultSeller?: string
   sellerByEmail?: Record<string, string>
+  ignoreSenders?: string[]        // 以後、未登録一覧に出さない送信元
   refreshToken?: string
   lastRunAt?: string
   updatedAt?: string
@@ -166,6 +167,7 @@ export async function runGmailImport(opts: { ignoreDisabled?: boolean; max?: num
     throw e
   }
 
+  const ignoreSet = new Set((gs.ignoreSenders || []).map(a => a.trim().toLowerCase()))
   const results: ImportRunResult['results'] = []
   const unknownSenders = new Map<string, string>()   // アドレス → 件名の例
   let imported = 0, skipped = 0, failed = 0, markFailed = 0, ignored = 0
@@ -182,7 +184,9 @@ export async function runGmailImport(opts: { ignoreDisabled?: boolean; max?: num
     // 関係のないメールが履歴を埋めることも、解析が無駄に走ることもない。
     if (!resolveSeller(fromAddr)) {
       ignored++
-      if (unknownSenders.size < 20) unknownSenders.set(bareAddr(fromAddr), subject)
+      const addr = bareAddr(fromAddr)
+      // 「以後無視する」と指定された送信元は一覧にも出さない
+      if (!ignoreSet.has(addr) && unknownSenders.size < 20) unknownSenders.set(addr, subject)
       continue
     }
 
