@@ -33,7 +33,11 @@ export async function GET() {
   await initTxTables()
   const settings: GmailSettings = (await kvGet(ORG, 'gmail_settings')) || {}
   const imports = await listMailImports(ORG, 100)
-  return NextResponse.json({ settings: publicSettings(settings), imports })
+  return NextResponse.json({
+    settings: publicSettings(settings),
+    imports,
+    hasApiKey: !!process.env.ANTHROPIC_API_KEY,
+  })
 }
 
 export async function POST(req: NextRequest) {
@@ -53,6 +57,7 @@ export async function POST(req: NextRequest) {
       labelName: body.labelName ?? cur.labelName,
       defaultSeller: body.defaultSeller ?? cur.defaultSeller,
       sellerByEmail: body.sellerByEmail ?? cur.sellerByEmail,
+      ignoreSenders: body.ignoreSenders ?? cur.ignoreSenders,
       updatedAt: new Date().toISOString(),
       updatedBy: who,
     }
@@ -129,6 +134,17 @@ export async function POST(req: NextRequest) {
     } catch (e: any) {
       return NextResponse.json({ error: e?.message || '取り込みに失敗しました' }, { status: 500 })
     }
+  }
+
+  // 「以後、未登録一覧に出さない」送信元の登録・解除
+  if (action === 'ignore_sender') {
+    const addr = String(body.addr || '').trim().toLowerCase()
+    if (!addr) return NextResponse.json({ error: 'アドレスが必要です' }, { status: 400 })
+    const list = new Set(cur.ignoreSenders || [])
+    if (body.undo) list.delete(addr); else list.add(addr)
+    const next: GmailSettings = { ...cur, ignoreSenders: Array.from(list), updatedAt: new Date().toISOString(), updatedBy: who }
+    await kvSet(ORG, 'gmail_settings', next)
+    return NextResponse.json({ ok: true, settings: publicSettings(next) })
   }
 
   // 失敗した記録の掃除（販売数を反映していないので数量に影響しない）

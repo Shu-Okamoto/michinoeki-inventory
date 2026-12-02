@@ -16,6 +16,7 @@ export interface GmailSettings {
   labelName?: string
   defaultSeller?: string
   sellerByEmail?: Record<string, string>
+  ignoreSenders?: string[]        // 以後、未登録一覧に出さない送信元
   refreshToken?: string
   lastRunAt?: string
   updatedAt?: string
@@ -72,10 +73,45 @@ function extractBody(payload: any): string {
   return ''
 }
 
+// APIキーがないときの控え。「商品名 数量」程度の素直な書式だけを読む。
+// 商品マスタにある名前と一致（または含む）行だけを拾い、関係のない行は捨てる。
+function localParse(text: string, products: string[]): Array<{ product: string; qty: number }> {
+  const out: Array<{ product: string; qty: number }> = []
+  const patterns = [
+    /^[・\-\*\s]*(.+?)[　\s：:]+(\d+(?:\.\d+)?)\s*(?:個|パック|袋|点|本|kg|KG|ｋｇ|ＫＧ)?\s*$/,
+    /^[・\-\*\s]*(.+?)\s*[×x]\s*(\d+(?:\.\d+)?)\s*$/,
+  ]
+  for (let line of text.split('\n')) {
+    line = line.trim()
+    if (!line) continue
+    for (const pat of patterns) {
+      const m = line.match(pat)
+      if (!m) continue
+      const raw = m[1].replace(/^[・\-\*\s]+/, '').trim()
+      const qty = Number(m[2])
+      if (!raw || !(qty > 0)) break
+      // 商品マスタと突き合わせる（マスタに無いものは拾わない）
+      const hit = products.find(p => p === raw) || products.find(p => raw.includes(p))
+      if (hit) out.push({ product: hit, qty })
+      break
+    }
+  }
+  return out
+}
+
 // 本文から商品と販売数を読み取る。商品マスタの名称に寄せて解釈させる。
+// APIキーがなければ正規表現での読み取りに切り替える（精度は落ちる）。
 async function parseWithClaude(body: string, products: string[]): Promise<Array<{ product: string; qty: number }>> {
   const apiKey = process.env.ANTHROPIC_API_KEY
-  if (!apiKey) throw new Error('ANTHROPIC_API_KEY が未設定です')
+  if (!apiKey) {
+    const local = localParse(body, products)
+    if (local.length === 0) {
+      throw new Error('本文から商品と販売数を読み取れませんでした'
+        + '（ANTHROPIC_API_KEY が未設定のため、簡易な読み取りのみ行っています。'
+        + 'Vercelの環境変数に ANTHROPIC_API_KEY を設定すると精度が上がります）')
+    }
+    return local
+  }
   const { default: Anthropic } = await import('@anthropic-ai/sdk')
   const anthropic = new Anthropic({ apiKey })
   const list = products.length ? products.join('、') : '（商品マスタ未登録）'
@@ -166,6 +202,7 @@ export async function runGmailImport(opts: { ignoreDisabled?: boolean; max?: num
     throw e
   }
 
+  const ignoreSet = new Set((gs.ignoreSenders || []).map(a => a.trim().toLowerCase()))
   const results: ImportRunResult['results'] = []
   const unknownSenders = new Map<string, string>()   // アドレス → 件名の例
   let imported = 0, skipped = 0, failed = 0, markFailed = 0, ignored = 0
@@ -182,7 +219,9 @@ export async function runGmailImport(opts: { ignoreDisabled?: boolean; max?: num
     // 関係のないメールが履歴を埋めることも、解析が無駄に走ることもない。
     if (!resolveSeller(fromAddr)) {
       ignored++
-      if (unknownSenders.size < 20) unknownSenders.set(bareAddr(fromAddr), subject)
+      const addr = bareAddr(fromAddr)
+      // 「以後無視する」と指定された送信元は一覧にも出さない
+      if (!ignoreSet.has(addr) && unknownSenders.size < 20) unknownSenders.set(addr, subject)
       continue
     }
 
@@ -224,6 +263,11 @@ export async function runGmailImport(opts: { ignoreDisabled?: boolean; max?: num
       `${markFailed} 件のメールを既読にできませんでした（メールを変更する権限がありません）。`
       + '取込自体は完了しており、同じメールが二重に反映されることはありません。'
       + 'メールを既読にしたい場合は、ログアウトして Googleで再度ログインする際に Gmail の確認項目すべてにチェックを入れて許可してください。')
+  }
+  if (failed > 0) {
+    // 失敗の理由をまとめて知らせる（履歴を開かなくても見当がつくように）
+    const reasons = Array.from(new Set(results.filter(r => r.status === 'failed').map(r => r.error || '原因不明')))
+    notes.push(`失敗 ${failed} 件の理由: ` + reasons.join(' / '))
   }
   if (ignored > 0) {
     notes.push(

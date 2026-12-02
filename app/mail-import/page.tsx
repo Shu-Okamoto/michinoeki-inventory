@@ -12,7 +12,7 @@ interface MailImport {
 interface Settings {
   autoImport?: boolean; labelId?: string; labelName?: string
   defaultSeller?: string; sellerByEmail?: Record<string, string>
-  hasRefreshToken?: boolean; lastRunAt?: string; updatedAt?: string; updatedBy?: string
+  ignoreSenders?: string[]; hasRefreshToken?: boolean; lastRunAt?: string; updatedAt?: string; updatedBy?: string
 }
 
 const STATUS: Record<string, { label: string; color: string }> = {
@@ -34,6 +34,7 @@ export default function MailImportPage() {
   const [running, setRunning] = useState(false)
   const [scopes, setScopes] = useState<string[] | null>(null)
   const [unknown, setUnknown] = useState<Array<{ addr: string; subject: string }>>([])
+  const [hasApiKey, setHasApiKey] = useState(true)
 
   const load = async () => {
     setLoading(true)
@@ -42,6 +43,7 @@ export default function MailImportPage() {
       const j = await r.json()
       setSettings(j.settings || {})
       setImports(j.imports || [])
+      setHasApiKey(j.hasApiKey !== false)
       setDefaultSeller(j.settings?.defaultSeller || '')
       setLabelId(j.settings?.labelId || '')
       setMapText(Object.entries(j.settings?.sellerByEmail || {}).map(([k, v]) => `${k} = ${v}`).join('\n'))
@@ -93,7 +95,7 @@ export default function MailImportPage() {
     if (j) {
       const s = j.run?.summary
       const base = j.run?.ran
-        ? `取り込みが終わりました（新規 ${s?.imported ?? 0} 件 / 既に取込済 ${s?.skipped ?? 0} 件 / 失敗 ${s?.failed ?? 0} 件`
+        ? `取り込みが終わりました（新規 ${s?.imported ?? 0} 件 / 反映済みのため対象外 ${s?.skipped ?? 0} 件 / 失敗 ${s?.failed ?? 0} 件`
           + (s?.ignored ? ` / 対象外 ${s.ignored} 件` : '') + '）'
         : `取り込みを実行できませんでした: ${j.run?.reason || '原因不明'}`
       setMsg(j.run?.note ? `${base}\n${j.run.note}` : base)
@@ -124,6 +126,14 @@ export default function MailImportPage() {
           定期実行は1日1回（19:10頃）です。すぐに反映したいときは「今すぐ取り込む」を押してください。
           読み違いがあった場合は、下の履歴から数量を直せます（いったん取り消して入れ直します）。
         </p>
+
+        {!hasApiKey && (
+          <div style={{ background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 8, padding: 10, marginBottom: 14, fontSize: 13, lineHeight: 1.7 }}>
+            ⚠️ <b>ANTHROPIC_API_KEY が未設定です。</b>
+            いまは「商品名 数量」のような素直な書式しか読み取れません（商品マスタにある名前と一致する行のみ）。
+            Vercelの環境変数に <code>ANTHROPIC_API_KEY</code> を設定すると、文章まじりのメールでも読み取れるようになります。
+          </div>
+        )}
 
         {msg && (
           <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 8, padding: 10, marginBottom: 14, fontSize: 13, whiteSpace: 'pre-wrap' }}>
@@ -191,7 +201,10 @@ export default function MailImportPage() {
 
           {unknown.length > 0 && (
             <div style={{ background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 8, padding: 10, marginBottom: 12, fontSize: 12 }}>
-              <div style={{ fontWeight: 700, marginBottom: 6 }}>販売先が未登録の送信元（{unknown.length}件）</div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                <span style={{ fontWeight: 700, flex: 1 }}>販売先が未登録の送信元（{unknown.length}件）</span>
+                <button onClick={() => setUnknown([])} style={btnGhost}>一覧を閉じる</button>
+              </div>
               <p style={{ color: '#666', marginBottom: 8, lineHeight: 1.6 }}>
                 店舗からの報告メールであれば「登録する」を押し、販売先名を入れて保存してください。
                 関係のないメールはそのままで構いません（取り込みません）。
@@ -211,9 +224,46 @@ export default function MailImportPage() {
                   >
                     登録する
                   </button>
+                  <button
+                    onClick={async () => {
+                      const j = await post({ action: 'ignore_sender', addr: u.addr })
+                      if (j) {
+                        setUnknown(unknown.filter(x => x.addr !== u.addr))
+                        if (j.settings) setSettings(j.settings)
+                      }
+                    }}
+                    style={btnGhost}
+                    title="以後この送信元は一覧に出しません"
+                  >
+                    以後無視
+                  </button>
                 </div>
               ))}
             </div>
+          )}
+
+          {!!settings.ignoreSenders?.length && (
+            <details style={{ fontSize: 12, marginBottom: 12 }}>
+              <summary style={{ cursor: 'pointer', color: '#666' }}>
+                無視している送信元（{settings.ignoreSenders.length}件）
+              </summary>
+              <div style={{ marginTop: 6 }}>
+                {settings.ignoreSenders.map(a => (
+                  <div key={a} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+                    <code style={{ flex: 1 }}>{a}</code>
+                    <button
+                      onClick={async () => {
+                        const j = await post({ action: 'ignore_sender', addr: a, undo: true })
+                        if (j?.settings) setSettings(j.settings)
+                      }}
+                      style={btnGhost}
+                    >
+                      無視をやめる
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </details>
           )}
 
           <button onClick={saveSettings} style={btn}>設定を保存</button>

@@ -53,11 +53,17 @@ export async function getMailImport(org: string, messageId: string): Promise<Mai
   })
 }
 
+// 既に販売数へ反映済みかどうか。
+// 失敗した記録は反映していないので「未取込」とみなし、設定を直したあとに
+// もう一度取り込めるようにする（二重計上になるのは反映済みのものだけ）。
 export async function isImported(org: string, messageId: string): Promise<boolean> {
   await initTxTables()
   return withRetry(async () => {
     const sql = getSql()
-    const rows = await sql`SELECT 1 FROM iwkagri_mail_imports WHERE org = ${org} AND message_id = ${messageId}`
+    const rows = await sql`
+      SELECT 1 FROM iwkagri_mail_imports
+      WHERE org = ${org} AND message_id = ${messageId} AND status <> 'failed'
+    `
     return rows.length > 0
   })
 }
