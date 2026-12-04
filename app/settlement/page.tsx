@@ -65,6 +65,42 @@ export default function SettlementPage() {
     load(period)
   }
 
+  // 委託掛け率の変更。請求書の発行前でも発行後でも使える。
+  // 発行後は差し戻し→掛け率の入れ替え→再発行までを続けて行う。
+  async function changeRate(producer: string, issued: boolean) {
+    const cur = producers.find(p => p.name === producer)?.consignmentRate
+    const input = prompt(
+      `${producer} の委託掛け率を入力してください（例 0.8 なら売価の80%が生産者へ）。\n`
+      + (issued
+        ? `※ ${period} の請求書は発行済みです。差し戻してから掛け率を入れ替え、${period} を締め直して請求書を作り直します。\n`
+          + '　（振込済みの請求書は差し戻せません。その場合は「金額を修正」をお使いください）\n'
+        : `※ ${period} の未精算の産直取引に反映します。\n`)
+      + '　ユーザーマスタの掛け率も合わせて更新します。',
+      cur != null ? String(cur) : '',
+    )
+    if (input == null) return
+    const rate = Number(input)
+    if (!(rate > 0 && rate <= 1)) { showToast('⚠️ 掛け率は0より大きく1以下で入力してください'); return }
+
+    setBusy(true)
+    const res = await fetch('/api/transactions', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'change_consignment_rate', payload: { producer, rate, period } }),
+    })
+    const j = await res.json().catch(() => ({}))
+    setBusy(false)
+    if (!res.ok) { showToast('⚠️ ' + (j.error || '反映に失敗しました'), 9000); return }
+    showToast(
+      `🔄 ${producer} の掛け率を ${rate} にしました`
+      + `（取引 ${j.updated}件`
+      + (j.reverted ? ` / 請求書を差し戻して再発行 ${j.reissued}件` : '')
+      + '）',
+      9000,
+    )
+    load(period)
+    fetch('/api/inventory').then(r => r.json()).then(d => setProducers(d.producers || []))
+  }
+
   async function toggleTransferred(inv: any) {
     await fetch('/api/transactions', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -358,7 +394,14 @@ export default function SettlementPage() {
             <a href="/producers" style={{ color: 'var(--accent)', fontWeight: 700 }}>ユーザーマスタ</a>で生産者の委託掛け率を登録したうえで、
             下のボタンで進行中の取引へ反映してください。
           </div>
-          <button style={{ ...s.btn, marginTop: 12 }} onClick={applyRates}>🔄 生産者マスタの掛け率を反映する</button>
+          <div style={{ display: 'flex', gap: 10, marginTop: 12, flexWrap: 'wrap' }}>
+            <button style={s.btn} onClick={applyRates}>🔄 生産者マスタの掛け率を反映する</button>
+            {noRateProducers.map(p => (
+              <button key={p} style={s.btn2} onClick={() => changeRate(p, false)}>
+                {p} の掛け率を入力
+              </button>
+            ))}
+          </div>
         </div>
       )}
 
@@ -422,6 +465,11 @@ export default function SettlementPage() {
                         </>
                         : <>
                           <button style={s.btn2} onClick={() => startEditInvoice(inv)}>✏️ 修正</button>
+                          {inv.kind === 'producer' && !inv.transferred && (
+                            <button style={{ ...s.btn2, marginLeft: 6 }} disabled={busy} onClick={() => changeRate(inv.party, true)}>
+                              🔄 掛け率を変更
+                            </button>
+                          )}
                           <button style={{ ...s.btn2, marginLeft: 6, color: 'var(--danger)' }} onClick={() => rejectInvoice(inv)}>↩️ 差し戻し</button>
                         </>)}
                     </td>
