@@ -681,6 +681,33 @@ function nextMonthFirst(period: string): string {
 //  - 産直: 実売数で部分決算し、売れ残り(納品数−実売数)は翌月1日付の新規取引(販売待ち)へ繰越
 //  - 卸売: 納品数で全額決算（繰越なし）
 // 生産者請求=満額 / 販売者請求=満額＋手数料 で集計して請求書を発行する。
+// 請求書を作る。差し戻してから再発行した場合など、同じ期間・区分・相手の
+// 請求書が既にあるときは、新しく作らずにその請求書へ足し込む
+// （同じ相手の請求書が二重に並ぶのを防ぐ）。
+async function upsertInvoice(
+  sql: any, org: string, period: string, kind: 'producer' | 'seller',
+  party: string, subtotal: number, commission: number,
+): Promise<Invoice> {
+  const cur = await sql`
+    SELECT * FROM iwkagri_invoices
+    WHERE org = ${org} AND period = ${period} AND kind = ${kind} AND party = ${party}
+  `
+  if (cur.length > 0) {
+    const c = cur[0]
+    const nextSubtotal = (Number(c.subtotal) || 0) + subtotal
+    const nextCommission = (Number(c.commission) || 0) + commission
+    const total = nextSubtotal + nextCommission
+    await sql`UPDATE iwkagri_invoices
+      SET subtotal = ${nextSubtotal}, commission = ${nextCommission}, total = ${total}
+      WHERE org = ${org} AND id = ${c.id}`
+    return { id: c.id, period, kind, party, subtotal: nextSubtotal, commission: nextCommission, total, status: c.status, transferred: c.transferred }
+  }
+  const inv: Invoice = { id: uid(), period, kind, party, subtotal, commission, total: subtotal + commission, status: 'issued' }
+  await sql`INSERT INTO iwkagri_invoices (id, org, period, kind, party, subtotal, commission, total, status)
+    VALUES (${inv.id}, ${org}, ${period}, ${kind}, ${party}, ${subtotal}, ${commission}, ${inv.total}, 'issued')`
+  return inv
+}
+
 export async function generateInvoices(org: string, period: string): Promise<{ producer: Invoice[]; seller: Invoice[]; count: number; carried: number }> {
   await initTxTables()
   return withRetry(async () => {
@@ -743,10 +770,8 @@ export async function generateInvoices(org: string, period: string): Promise<{ p
 
     for (const [party, list] of byProducer) {
       const subtotal = list.reduce((a, t) => a + (t.producerAmount || 0), 0)
-      const inv: Invoice = { id: uid(), period, kind: 'producer', party, subtotal, commission: 0, total: subtotal, status: 'issued' }
+      const inv = await upsertInvoice(sql, org, period, 'producer', party, subtotal, 0)
       producerInvoices.push(inv)
-      await sql`INSERT INTO iwkagri_invoices (id, org, period, kind, party, subtotal, commission, total, status)
-        VALUES (${inv.id}, ${org}, ${period}, 'producer', ${party}, ${subtotal}, 0, ${subtotal}, 'issued')`
     }
 
     for (const [party, list] of bySeller) {
@@ -754,11 +779,8 @@ export async function generateInvoices(org: string, period: string): Promise<{ p
       // 売価との差額が道の駅の取り分として店側に残る。
       const subtotal = list.reduce((a, t) => a + (t.producerAmount || 0), 0)
       const commission = list.reduce((a, t) => a + (t.commission || 0), 0)
-      const total = subtotal + commission
-      const inv: Invoice = { id: uid(), period, kind: 'seller', party, subtotal, commission, total, status: 'issued' }
+      const inv = await upsertInvoice(sql, org, period, 'seller', party, subtotal, commission)
       sellerInvoices.push(inv)
-      await sql`INSERT INTO iwkagri_invoices (id, org, period, kind, party, subtotal, commission, total, status)
-        VALUES (${inv.id}, ${org}, ${period}, 'seller', ${party}, ${subtotal}, ${commission}, ${total}, 'issued')`
     }
 
     return { producer: producerInvoices, seller: sellerInvoices, count: billed.length, carried }
@@ -836,6 +858,20 @@ export async function cancelInvoice(org: string, id: string): Promise<void> {
       } else {
         await sql`UPDATE iwkagri_invoices SET subtotal = ${newSubtotal}, commission = ${newCommission}, total = ${newTotal} WHERE org = ${org} AND id = ${c.id}`
       }
+    }
+
+    // 月末締めのときに作った翌月への繰越を取り消す。
+    // 残したまま再発行すると、繰越が二重にできてしまう。
+    // ただし繰越先で既に売上などが入っている場合は消さない（入力を失わないため）。
+    for (const t of txs) {
+      await sql`
+        DELETE FROM iwkagri_transactions
+        WHERE org = ${org} AND carry_from_id = ${t.id}
+          AND status = 'confirmed' AND invoice_id IS NULL
+          AND COALESCE(sales_qty,0) = 0 AND COALESCE(retrieved_qty,0) = 0
+          AND COALESCE(souzai_qty,0) = 0 AND COALESCE(discount_qty,0) = 0
+          AND COALESCE(discard_qty,0) = 0
+      `
     }
 
     // 取引を精算前（confirmed）に戻し、数量・単価を編集可能にする
@@ -1108,4 +1144,76 @@ export async function unapplySales(org: string, allocations: SalesAllocation[]):
       `
     }
   })
+}
+
+
+// 委託掛け率の変更を取引へ反映する。請求書の発行前でも発行後でも使える。
+//
+// 発行前: その期間（指定がなければ未精算すべて）の産直取引の掛け率を入れ替える。
+// 発行後: その期間のその生産者の請求書を差し戻してから掛け率を入れ替え、
+//         月末締めをやり直して請求書を作り直す。対になる販売者の請求書も
+//         差し戻しのときに減算され、再発行で入れ直される。
+//
+// 振込済みの請求書は差し戻せないので、その場合は何もせず理由を返す。
+export async function changeConsignmentRate(
+  org: string,
+  opts: { producer: string; rate: number; period?: string },
+): Promise<{ ok: boolean; reason?: string; reverted: boolean; updated: number; reissued: number }> {
+  await initTxTables()
+  const producer = opts.producer
+  const rate = normConsignmentRate(opts.rate)
+  const period = (opts.period || '').trim()
+
+  if (!producer) return { ok: false, reason: '生産者を指定してください', reverted: false, updated: 0, reissued: 0 }
+  if (!(Number(opts.rate) > 0)) {
+    return { ok: false, reason: '掛け率は0より大きい値を指定してください', reverted: false, updated: 0, reissued: 0 }
+  }
+
+  // 発行済みの請求書があれば差し戻す（その期間・その生産者のものだけ）
+  let reverted = false
+  if (period) {
+    const invRows = await withRetry(async () => {
+      const sql = getSql()
+      return sql`
+        SELECT * FROM iwkagri_invoices
+        WHERE org = ${org} AND period = ${period} AND kind = 'producer' AND party = ${producer}
+      `
+    })
+    if (invRows.length > 0) {
+      const inv = invRows[0] as any
+      if (inv.transferred) {
+        return {
+          ok: false,
+          reason: `${period} の ${producer} の請求書は振込済みのため差し戻せません。`
+            + '金額の訂正が必要な場合は、請求書の「金額を修正」をお使いください。',
+          reverted: false, updated: 0, reissued: 0,
+        }
+      }
+      await cancelInvoice(org, inv.id)
+      reverted = true
+    }
+  }
+
+  // 未精算の産直取引の掛け率を入れ替える
+  const updated = await withRetry(async () => {
+    const sql = getSql()
+    const r = await sql`
+      UPDATE iwkagri_transactions
+      SET consignment_rate = ${rate}, updated_at = NOW()
+      WHERE org = ${org} AND producer = ${producer} AND type <> '卸売'
+        AND invoice_id IS NULL
+        AND status IN ('shipped', 'confirmed', 'sales_entered', 'completed')
+        AND (${period || null}::text IS NULL OR date LIKE ${period + '%'})
+    `
+    return r.count || 0
+  })
+
+  // 差し戻した場合は、同じ期間の月末締めをやり直して請求書を作り直す
+  let reissued = 0
+  if (reverted && period) {
+    const g = await generateInvoices(org, period)
+    reissued = g.producer.length + g.seller.length
+  }
+
+  return { ok: true, reverted, updated, reissued }
 }

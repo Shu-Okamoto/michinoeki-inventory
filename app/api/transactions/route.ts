@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { kvGet } from '@/lib/db'
+import { kvGet, kvSet } from '@/lib/db'
 import { ORG, isAdminRole, isPartnerRole, hasOperationalAccess } from '@/lib/users'
 import {
   createTransaction, confirmTransaction, gradeTransaction, enterSales, addSales, completeTransaction, confirmProducer,
@@ -9,7 +9,7 @@ import {
   distributeTransaction,
   cancelTransaction, reopenTransaction, patchTransaction, deleteTransaction, getTransaction,
   listTransactions, generateInvoices, listInvoices, setInvoiceTransferred, updateInvoice, cancelInvoice,
-  applyConsignmentRates, TxStatus,
+  applyConsignmentRates, changeConsignmentRate, TxStatus,
 } from '@/lib/transactions'
 
 // コールドスタート時のDB起動待ちで504にならないよう関数の上限時間を延長
@@ -257,6 +257,25 @@ export async function POST(req: NextRequest) {
       }
       const r = await applyConsignmentRates(ORG, rates)
       return NextResponse.json({ ok: true, ...r })
+    }
+    case 'change_consignment_rate': {
+      // 委託掛け率の変更を取引・請求書へ反映（発行前／発行後どちらでも・adminのみ）
+      if (!isAdminRole(role)) return deny()
+      const producer = String(payload.producer || '')
+      const rate = Number(payload.rate)
+      const period = payload.period ? String(payload.period) : undefined
+
+      // 生産者マスタの掛け率も合わせて更新する（以後の取引にも効くように）
+      const producers: any[] = await kvGet(ORG, 'producers') || []
+      const idx = producers.findIndex(p => p?.name === producer)
+      if (idx >= 0 && Number(rate) > 0) {
+        producers[idx] = { ...producers[idx], consignmentRate: rate }
+        await kvSet(ORG, 'producers', producers)
+      }
+
+      const r = await changeConsignmentRate(ORG, { producer, rate, period })
+      if (!r.ok) return NextResponse.json({ error: r.reason || '反映できませんでした' }, { status: 400 })
+      return NextResponse.json({ ok: true, reverted: r.reverted, updated: r.updated, reissued: r.reissued })
     }
     case 'generate_invoices': {
       // 月末締め（adminのみ）
