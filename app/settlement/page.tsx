@@ -158,6 +158,19 @@ export default function SettlementPage() {
   const carryovers = pending.filter(t => t.type !== '卸売' && t.status !== 'completed' && onShelf(t) > 0)
   // 委託掛け率が未設定の産直取引。満額支払いになるため締める前に知らせる
   const noRate = pending.filter(t => t.type !== '卸売' && !(Number(t.consignmentRate) > 0 && Number(t.consignmentRate) < 1))
+
+  // 未精算の産直取引に入っている掛け率を生産者ごとにまとめる。
+  // 発行前に見直せるように、設定済みでも一覧に出す。
+  const rateRows = Array.from(
+    pending.filter(t => t.type !== '卸売')
+      .reduce((m: Map<string, Set<number>>, t: any) => {
+        const k = t.producer || '（未割当）'
+        const set = m.get(k) || new Set<number>()
+        set.add(Number(t.consignmentRate) > 0 ? Number(t.consignmentRate) : 1)
+        return m.set(k, set)
+      }, new Map<string, Set<number>>()),
+    ([producer, set]) => ({ producer, rates: Array.from(set).sort((a, b) => a - b) }),
+  ).sort((a, b) => a.producer.localeCompare(b.producer, 'ja'))
   const noRateProducers = Array.from(new Set(noRate.map(t => t.producer || '（未割当）')))
   const carryQty = carryovers.reduce((a, t) => a + onShelf(t), 0)
 
@@ -410,6 +423,34 @@ export default function SettlementPage() {
         <div style={{ ...s.box, borderColor: 'var(--warn)', background: '#FCF6E8' }}>
           <div style={{ fontSize: 13 }}>
             🔁 <b>{carryovers.length}件</b>（産直・計 <b>{carryQty}個</b>）が未完売です。締めると<b>実売分のみ決算</b>し、売れ残りは<b>翌月へ新規取引として繰越</b>されます（生産者が引き取れば繰越されません）。
+          </div>
+        </div>
+      )}
+
+      {/* 委託掛け率（発行前の見直し） */}
+      {rateRows.length > 0 && (
+        <div style={s.box}>
+          <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 4 }}>委託掛け率（{period}・未精算分）</div>
+          <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 10, lineHeight: 1.7 }}>
+            締める前に見直せます。変更すると、この月の未精算の産直取引とユーザーマスタの掛け率に反映します。
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {rateRows.map(r => {
+              const unset = r.rates.every(x => x >= 1)
+              const mixed = r.rates.length > 1
+              return (
+                <div key={r.producer} style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: 13, fontWeight: 600, minWidth: 140 }}>{r.producer}</span>
+                  <span style={{ fontSize: 13, fontFamily: 'Space Mono,monospace', color: unset ? 'var(--warn)' : 'var(--text)' }}>
+                    {unset ? '未設定（満額）' : r.rates.map(x => `×${x}`).join(' / ')}
+                  </span>
+                  {mixed && <span style={{ fontSize: 11, color: 'var(--warn)' }}>※取引ごとに異なります</span>}
+                  <button style={{ ...s.btn2, marginLeft: 'auto' }} disabled={busy} onClick={() => changeRate(r.producer, false)}>
+                    🔄 掛け率を変更
+                  </button>
+                </div>
+              )
+            })}
           </div>
         </div>
       )}
